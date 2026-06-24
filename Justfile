@@ -48,6 +48,12 @@ preview-docs:
 build-docs:
     quarto render
 
+# Build and validate the field plug-in zip
+build-plugin:
+    node test/validate.mjs source/
+    Compress-Archive -LiteralPath 'source\manifest.json', 'source\template.html', 'source\style.css', 'source\script.js' -DestinationPath 'network-cell-info.fieldplugin.zip' -Force
+    node test/validate.mjs network-cell-info.fieldplugin.zip
+
 # Lint python code
 lint-py:
     uv run ruff check

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="plugin-root">
+  <div class="plugin-label default-question-text-size">{{{LABEL}}}</div>
+  <div class="plugin-hint default-hint-text-size">{{{HINT}}}</div>
+
+  {{^READONLY}}
+  <button id="btn-capture" type="button">Capture Signal</button>
+  {{/READONLY}}
+
+  <div id="status-msg"></div>
+
+  <table id="results-container" class="results-table" style="display: {{#CURRENT_ANSWER}}block{{/CURRENT_ANSWER}}{{^CURRENT_ANSWER}}none{{/CURRENT_ANSWER}};">
+    <tbody id="results-table"></tbody>
+  </table>
+</div>
+<script src="script.js"></script>
+</body>
+</html>

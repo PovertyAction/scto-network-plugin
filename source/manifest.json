@@ -1,0 +1,6 @@
+{
+  "name": "Network Cell Info",
+  "author": "Innovations for Poverty Action",
+  "version": "1.0.0",
+  "supportedFieldTypes": ["text"]
+}

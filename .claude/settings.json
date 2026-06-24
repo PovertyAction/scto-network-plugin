@@ -2,6 +2,7 @@
   "permissions": {
     "allow": [
       "PowerShell(uv *)",
+      "PowerShell(ls *)",
       "PowerShell(git *)",
       "PowerShell(pytest *)",
       "PowerShell(cd *)",

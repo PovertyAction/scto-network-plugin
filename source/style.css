@@ -1,0 +1,83 @@
+.plugin-root {
+  display: block;
+  padding: 8px 0;
+  font-family: inherit;
+}
+
+.plugin-label {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.plugin-hint {
+  display: block;
+  margin-bottom: 8px;
+  color: #555;
+}
+
+#btn-capture {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  background-color: #c8202f;
+  color: #ffffff;
+  border: none;
+  border-radius: 4px;
+  font-size: 1em;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+#btn-capture:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+#status-msg {
+  display: block;
+  margin-top: 8px;
+  min-height: 1.2em;
+  font-size: 0.9em;
+}
+
+.status-success {
+  color: #2e7d32;
+}
+
+.status-error {
+  color: #c62828;
+}
+
+.results-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 12px;
+}
+
+.results-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #e0e0e0;
+  vertical-align: top;
+}
+
+.results-table tr:nth-child(odd) td {
+  background-color: #f9f9f9;
+}
+
+.results-table tr:nth-child(even) td {
+  background-color: #ffffff;
+}
+
+.results-table td:first-child {
+  font-weight: bold;
+  width: 50%;
+}
+
+.is-read-only #btn-capture {
+  display: none;
+}
+
+.android-collect #btn-capture {
+  font-size: 1.1em;
+}

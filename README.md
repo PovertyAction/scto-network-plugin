@@ -1,72 +1,133 @@
-# Python project template
+# network-cell-info — SurveyCTO Field Plug-in
 
-Template repository for a python project.
+A SurveyCTO field plug-in that captures cellular and Wi-Fi signal metrics inside
+SurveyCTO Collect on Android — no external app required. Designed for IPA
+Nigeria's MNCNH project to measure network quality at health facilities during
+data collection. Signal data is stored as a JSON string and extracted by
+downstream `calculate` fields.
 
-## Development set up
+---
 
-Development relies on the following software
+## Data collected
 
-- `winget` (Windows) or `homebrew` (MacOS/Linux) or `snap` (Linux) for package management and installation
-- `git` for source control management
-- `just` for running common command line patterns
-- `uv` for installing Python and managing virtual environments
+| Field | Description | Platform availability |
+| --- | --- | --- |
+| `timestamp` | ISO 8601 capture time | All |
+| `connection_type` | Network type (`wifi`, `cellular`, etc.) | Android/Chrome with Network Information API |
+| `effective_type` | Effective network generation (`4g`, `3g`, `2g`, `slow-2g`) | Android/Chrome with Network Information API |
+| `downlink_mbps` | Estimated downlink bandwidth in Mbps | Android/Chrome with Network Information API |
+| `rtt_ms` | Estimated round-trip time in milliseconds | Android/Chrome with Network Information API |
+| `speed_mbps` | Measured download speed in Mbps (live fetch test) | All (requires internet) |
+| `wifi_ssid` | Wi-Fi network name | Android intent (best-effort; usually `"unavailable"`) |
+| `wifi_dbm` | Wi-Fi signal strength in dBm | Android intent (best-effort; usually `"unavailable"`) |
+| `cell_dbm` | Cellular signal strength in dBm | Android intent (best-effort; usually `"unavailable"`) |
+| `operator` | Mobile network operator name | Android intent (best-effort; usually `"unavailable"`) |
 
-This repository uses a `Justfile` for collecting common command line actions that we run
-to set up the computing environment and build the assets of the handbook. Note that you
-should also have Git installed
+Fields marked `"unavailable"` are never null — they degrade gracefully when
+the platform or API is not accessible.
 
-To get started, make sure you have `Just` installed on your computer by running the
-following from the command line:
+---
 
-| Platform  | Commands                                                            |
-| --------- | ------------------------------------------------------------------- |
-| Windows   | `winget install Git.Git Casey.Just astral-sh.uv GitHub.cli Posit.Quarto` |
-| Mac/Linux | `brew install just uv gh`                                          |
+## How to deploy
 
-This will make sure that you have the latest version of `Just`, as well as
-[uv](https://docs.astral.sh/uv/) (installer for Python) and
-[Quarto](https://quarto.org/docs/guide/) (for writing and compiling scientific and
-technical documents).
+### 1. Attach the plug-in to your form
 
-- We use `Just` in order to make it easier for all IPA users to be productive with data
-  and technology systems. The goal of using a `Justfile` is to help make the end goal of
-  the user easier to achieve without needing to know or remember all of the technical
-  details of how we get to that goal.
-- We use `uv` to help ease use of Python. `uv` provides a global system for creating and
-  building computing environments for Python.
-- We use Quarto to allow users to focus on writing and data analytics. Writing in
-  markdown, jupyter notebooks, python scripts, R scripts, etc. makes it easier to
-  review, update, and deploy technical documentation.
-- We also recommend using in Integrated Development Environment (IDE).
-  Preferred options are `VS Code` or `Positron`.
+In SurveyCTO Form Designer, go to **Attachments** and upload
+`network-cell-info.fieldplugin.zip`.
 
-| Platform  | Commands                                                            |
-| --------- | ------------------------------------------------------------------- |
-| Windows   | `winget install Microsoft.VisualStudioCode`                         |
-| Mac       | `brew install --cask visual-studio-code`                            |
-| Linux     | `sudo snap install code --classic`                                  |
+### 2. Add the capture field
 
-| Platform  | Commands                                                            |
-| --------- | ------------------------------------------------------------------- |
-| Windows   | `winget install Posit.Positron`                                     |
-| Mac       | `brew install --cask positron`                                      |
+In your form's XLSForm `survey` sheet, add a `text` field with:
 
-As a shortcut, if you already have `Just` installed, you can run the following to
-install required software and build a python virtual environment that is used to build
-the handbook pages:
+| type | name | label | appearance |
+| --- | --- | --- | --- |
+| `text` | `cell_data_raw` | Capture network signal | `custom-network-cell-info` |
 
-```bash
-just get-started
+### 3. Extract values (optional)
+
+Add `calculate` fields to parse individual metrics from the stored JSON string:
+
+```text
+if(string-length(${cell_data_raw})>2, regex(${cell_data_raw}, '"effective_type":"([^"]+)"'), '')
+if(string-length(${cell_data_raw})>2, regex(${cell_data_raw}, '"speed_mbps":"([^"]+)"'), '')
+if(string-length(${cell_data_raw})>2, regex(${cell_data_raw}, '"timestamp":"([^"]+)"'), '')
 ```
 
-Note: you may need to restart your terminal after running the command above to activate
-the installed software.
+See `extras/sample-form/network-cell-info-sample-form.xlsx` for a complete
+working example.
 
-After the required software is installed, you can activate the Python virtual
-environment:
+---
 
-| Shell      | Commands                                |
-| ---------- | --------------------------------------- |
-| Bash       | `.venv/Scripts/activate`                |
-| Powershell | `.venv/Scripts/activate.ps1`            |
-| Nushell    | `overlay use .venv/Scripts/activate.nu` |
+## Parameters
+
+Pass parameters in the `appearance` column:
+
+```text
+custom-network-cell-info(speed_test='true', timeout_ms='10000')
+```
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `speed_test` | `"true"` | Set `"false"` to skip the fetch speed test (useful for offline-only deployments) |
+| `speed_bytes` | `"500000"` | Payload size for the speed test in bytes |
+| `timeout_ms` | `"15000"` | Speed test abort timeout in milliseconds |
+
+---
+
+## Known limitations
+
+- **Speed test requires internet.** If the device is offline, `speed_mbps` is
+  set to `"error: Failed to fetch"` (or `"disabled"` if `speed_test='false'`).
+  The capture still completes with the remaining fields.
+- **Android intent data is best-effort.** Network Cell Info Lite does not expose
+  a documented Android intent API. The `wifi_ssid`, `wifi_dbm`, `cell_dbm`, and
+  `operator` fields will almost always return `"unavailable"`. This is by design
+  and not an error.
+- **`navigator.connection` values are estimates, not measurements.** The
+  `connection_type`, `effective_type`, `downlink_mbps`, and `rtt_ms` fields come
+  from the browser's Network Information API, which reports rounded estimates
+  provided by the OS — not independently measured values. Only `speed_mbps` is
+  directly measured.
+- **Older Android WebViews** may not support `navigator.connection`. Affected
+  fields degrade to `"unavailable"` silently.
+
+---
+
+## Building from source
+
+```bash
+bash build.sh
+# Produces: network-cell-info.fieldplugin.zip
+```
+
+Requires Bash and either `zip` (Linux/macOS) or Python 3 (Windows fallback).
+
+---
+
+## Validation
+
+```bash
+# Validate source files
+node test/validate.mjs source/
+
+# Validate packaged zip
+node test/validate.mjs network-cell-info.fieldplugin.zip
+```
+
+Requires Node.js 18+. Exit code 0 = pass, 1 = error.
+
+---
+
+## Testing in the browser
+
+Open `test/preview.html` via a local HTTP server (required for `fetch()` to
+work across files):
+
+```bash
+npx serve .
+# then open http://localhost:3000/test/preview.html
+```
+
+The harness lets you toggle between `web-collect` and `android-collect`
+platforms, set `CURRENT_ANSWER` to test resume state, toggle read-only mode,
+and call `clearAnswer()` / `setFocus()` directly.
