@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(uv *)",
+      "PowerShell(git *)",
+      "PowerShell(pytest *)",
+      "PowerShell(cd *)",
+      "Bash(*)"
+    ]
+  }
+}

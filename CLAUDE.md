@@ -1,0 +1,177 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this project is
+
+A SurveyCTO field plug-in that collects cellular and Wi-Fi signal metrics inside SurveyCTO Collect on Android. Built for IPA Nigeria's MNCNH project to measure network quality at health facilities during data collection.
+
+Form designers attach `network-cell-info.fieldplugin.zip` to a form and set a `text` field's `appearance` to `custom-network-cell-info`. The plug-in captures signal data and stores it as a JSON string; downstream `calculate` fields in the form extract individual metrics.
+
+## Repository layout
+
+```text
+network-cell-info/
+├── build.sh                           ← packages source/ → .fieldplugin.zip
+├── network-cell-info.fieldplugin.zip  ← final artifact (git-ignored until release)
+├── source/                            ← the four required plug-in files
+│   ├── manifest.json
+│   ├── template.html
+│   ├── style.css
+│   └── script.js
+├── extras/
+│   └── sample-form/
+│       └── network-cell-info-sample-form.xlsx
+└── test/
+    ├── validate.mjs      ← SurveyCTO static validator (Node 18+, no deps)
+    └── preview.html      ← browser harness for fast UI iteration
+```
+
+## Build and validation
+
+```bash
+# Build
+bash build.sh
+# → produces network-cell-info.fieldplugin.zip
+
+# Validate (run after every change)
+node test/validate.mjs source/
+node test/validate.mjs network-cell-info.fieldplugin.zip
+```
+
+Exit code 0 = pass. Exit code 1 = error; do not upload.
+
+Common validator errors:
+
+| Error | Fix |
+| --- | --- |
+| `clearAnswer not found` | Define `function clearAnswer() { … }` as a global in `script.js` |
+| `setAnswer not called` | Call `setAnswer(value)` somewhere in `script.js` |
+| `manifest missing required key` | Check `name`, `author`, `version`, `supportedFieldTypes` all present |
+| `subdirectory in zip` | Use `zip -j` to flatten; no subdirs allowed |
+
+## Python tooling (dev environment)
+
+Prerequisites (Windows): `winget install Casey.Just astral-sh.uv GitHub.cli Posit.Quarto OpenJS.NodeJS` + `npm install -g markdownlint-cli`
+
+```powershell
+just get-started   # install deps, create .venv, install pre-commit hooks
+```
+
+| Task | Command |
+| ------ | ------- |
+| Lint Python | `just lint-py` |
+| Format Python | `just fmt-python` |
+| Format all (Python + SQL + Markdown) | `just fmt-all` |
+| Run pre-commit hooks | `just pre-commit-run` |
+
+Use `uv run <cmd>` to invoke tools without activating the venv. No test framework is configured yet.
+
+## Source file responsibilities
+
+### `manifest.json`
+
+`supportedFieldTypes` must include `"text"` and only `"text"`. No `externalCss` or `externalJs` — zero external dependencies for offline safety.
+
+### `template.html`
+
+Mustache template rendered before `script.js` loads.
+
+- Always triple-brace `{{{LABEL}}}` and `{{{HINT}}}` — they may contain HTML.
+- Read `{{CURRENT_ANSWER}}` to seed UI on load/resume.
+- Gate the capture button on `{{^READONLY}}…{{/READONLY}}`.
+- Required DOM ids that `script.js` depends on exactly:
+  - `#btn-capture` — capture trigger
+  - `#status-msg` — status text
+  - `#results-table` — `<tbody>` where metric rows are injected
+
+### `style.css`
+
+- Use SurveyCTO utility classes: `default-question-text-size`, `default-hint-text-size`, `default-answer-text-size`.
+- Platform guards: `.android-collect .foo { … }` for Android-specific layout.
+- Read-only guard: `.is-read-only #btn-capture { display: none; }`
+- Status colours: green `#2e7d32` on success, red `#c62828` on error.
+- No external fonts, images, or CDN links.
+
+### `script.js`
+
+Required globals the host calls:
+
+- `clearAnswer()` — **must** be defined; host calls it to reset the field.
+- `setFocus()` — optional but recommended.
+
+Host-provided globals (do not redefine): `setAnswer(value)`, `launchIntent(intentName, params, callback)`, `fieldProperties`, `getPluginParameter(key)`.
+
+Read parameters with `getPluginParameter('key')`, not `fieldProperties.PARAMETERS[i]`.
+
+## Signal collection logic
+
+Triggered when enumerator taps `#btn-capture`. Four phases:
+
+### Phase 1 — Web API (always available)
+
+```js
+var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+// conn.type, conn.effectiveType, conn.downlink, conn.rtt
+```
+
+Feature-detect before reading — mark fields `"unavailable"` if `navigator.connection` is undefined.
+
+### Phase 2 — Speed test (measured)
+
+Fetch `https://speed.cloudflare.com/__down?bytes=500000`, measure elapsed time → `speed_mbps`. Abort after `timeout_ms` via `AbortController`. Skipped if `speed_test='false'`.
+
+### Phase 3 — Android intent (Android Collect only)
+
+Branch on `document.documentElement.classList.contains('android-collect')`. Attempt `launchIntent` for telephony data; Network Cell Info Lite has no intent API so this is expected to fail — fall through gracefully, marking `wifi_ssid`, `wifi_dbm`, `cell_dbm`, `operator` as `"unavailable"`.
+
+### Phase 4 — Assemble and store
+
+```js
+setAnswer(JSON.stringify({
+  timestamp, connection_type, effective_type, downlink_mbps,
+  rtt_ms, speed_mbps, wifi_ssid, wifi_dbm, cell_dbm, operator
+}));
+```
+
+On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and populate `#results-table` immediately (resume/read-only restore).
+
+## Plug-in parameters
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `speed_test` | `"true"` | Set `"false"` to skip fetch speed test |
+| `speed_bytes` | `"500000"` | Payload size in bytes |
+| `timeout_ms` | `"15000"` | Speed test abort timeout |
+
+Usage in form `appearance` column:
+
+```text
+custom-network-cell-info(speed_test='true', timeout_ms='10000')
+```
+
+## Key constraints — do not violate
+
+1. **No subdirectories in the zip.** `build.sh` uses `zip -j` to enforce this.
+2. **No external dependencies.** No CDN links in runtime code. Plug-in must work offline (speed test degrades gracefully).
+3. **`clearAnswer()` must always be defined** as a global in `script.js`.
+4. **Never call `setAnswer` on initial load** when `CURRENT_ANSWER` is empty.
+5. **Platform detection via document class**, not user-agent: `document.documentElement.classList.contains('android-collect')`.
+6. **Triple braces for `{{{LABEL}}}` and `{{{HINT}}}`** in `template.html` — double braces HTML-escape them.
+7. **Bump `manifest.json` → `version`** on every build that will be re-uploaded. Devices cache plug-in assets aggressively.
+8. **Never rename the zip** without updating the `custom-network-cell-info` appearance reference in downstream forms.
+
+## Deployment checklist
+
+- [ ] `node test/validate.mjs source/` passes with no errors
+- [ ] `bash build.sh` produces the zip
+- [ ] `node test/validate.mjs network-cell-info.fieldplugin.zip` passes
+- [ ] Tested in `test/preview.html` with `web-collect` class
+- [ ] Tested in `test/preview.html` with `android-collect` class
+- [ ] Resume state: paste JSON into `CURRENT_ANSWER` fixture, reload → table repopulates
+- [ ] `clearAnswer()`: table and status clear
+- [ ] Read-only: button hidden, table shows saved values
+- [ ] `speed_test='false'` parameter skips fetch
+- [ ] Tested in SurveyCTO field plug-in console (required before deploy)
+- [ ] Tested on real Android device running SurveyCTO Collect
+- [ ] `manifest.json` version bumped if re-uploading
