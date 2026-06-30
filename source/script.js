@@ -1,6 +1,8 @@
 (function () {
   'use strict';
 
+  var PLUGIN_VERSION = '1.1.0';
+
   // ── Safe accessors ─────────────────────────────────────────────────────────
 
   function param(key, fallback) {
@@ -21,6 +23,10 @@
   var btnText     = document.getElementById('btn-text');
   var statusMsg   = document.getElementById('status-msg');
   var resultsCard = document.getElementById('results-card');
+
+  // Stamp version badge immediately
+  var versionEl = document.getElementById('plugin-version');
+  if (versionEl) versionEl.textContent = 'v' + PLUGIN_VERSION;
 
   function $val(id) { return document.getElementById(id); }
 
@@ -82,41 +88,69 @@
     resultsCard.style.display = 'block';
   }
 
-  // ── Phase 1: Carrier info via IP lookup (ipapi.co) ────────────────────────
-  // Returns country name, operator name, and ASN. Works on any platform when
-  // online. MCC/MNC codes are not available from IP lookup — operator_id shows
-  // the ASN (e.g. "AS20294") as a carrier identifier instead.
+  // ── Phase 1: Carrier info via IP lookup ───────────────────────────────────
+  // Tries ipinfo.io first (50k/month free), falls back to ipapi.co (1k/day).
+  // Returns country, operator name, and ASN identifier.
+  // MCC/MNC codes are not available from IP lookup.
+
+  var IP_LOOKUP_ENDPOINTS = [
+    {
+      url: 'https://ipinfo.io/json',
+      parse: function (d) {
+        // org: "AS20294 MTN Nigeria Communications Limited"
+        var org = d.org || '';
+        var asn = (org.match(/^(AS\d+)/) || [])[1] || '';
+        return {
+          sim_country:     d.country    || 'unavailable',
+          sim_operator:    org.replace(/^AS\d+\s+/, '').trim() || 'unavailable',
+          sim_operator_id: asn          || 'unavailable',
+        };
+      },
+    },
+    {
+      url: 'https://ipapi.co/json/',
+      parse: function (d) {
+        // org: "MTN Nigeria Communications Limited" (no ASN prefix)
+        return {
+          sim_country:     d.country_name || d.country_code || 'unavailable',
+          sim_operator:    d.org          || 'unavailable',
+          sim_operator_id: d.asn          || 'unavailable',
+        };
+      },
+    },
+  ];
 
   function collectSimInfo(timeoutMs) {
-    return new Promise(function (resolve) {
-      var unavailable = {
-        sim_country:     'unavailable',
-        sim_operator:    'unavailable',
-        sim_operator_id: 'unavailable',
-      };
+    var perEndpointMs = Math.min(timeoutMs, 8000);
+    var unavailable = { sim_country: 'unavailable', sim_operator: 'unavailable', sim_operator_id: 'unavailable' };
 
+    function tryEndpoint(i) {
+      if (i >= IP_LOOKUP_ENDPOINTS.length) return Promise.resolve(unavailable);
+      var ep   = IP_LOOKUP_ENDPOINTS[i];
       var ctrl  = new AbortController();
-      var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+      var timer = setTimeout(function () { ctrl.abort(); }, perEndpointMs);
 
-      fetch('https://ipapi.co/json/', { cache: 'no-store', signal: ctrl.signal })
-        .then(function (r) { return r.json(); })
+      return fetch(ep.url, { cache: 'no-store', signal: ctrl.signal })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
         .then(function (data) {
           clearTimeout(timer);
-          // org field: "AS20294 MTN Nigeria Communications Limited"
-          var org      = data.org || '';
-          var operator = org.replace(/^AS\d+\s+/, '').trim() || 'unavailable';
-          var asn      = data.asn || (org.match(/^(AS\d+)/) ? org.match(/^(AS\d+)/)[1] : '');
-          resolve({
-            sim_country:     data.country_name || data.country_code || 'unavailable',
-            sim_operator:    operator,
-            sim_operator_id: asn || 'unavailable',
-          });
+          var result = ep.parse(data);
+          // If we got nothing useful, try the next endpoint
+          if (result.sim_operator === 'unavailable' && result.sim_country === 'unavailable') {
+            return tryEndpoint(i + 1);
+          }
+          return result;
         })
         .catch(function () {
           clearTimeout(timer);
-          resolve(unavailable);
+          return tryEndpoint(i + 1);
         });
-    });
+    }
+
+    return tryEndpoint(0);
   }
 
   // ── Phase 2: Web Network Info API ─────────────────────────────────────────
