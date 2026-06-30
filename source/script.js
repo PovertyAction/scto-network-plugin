@@ -1,201 +1,350 @@
-// ─── Constants and helpers ───────────────────────────────────────────────────
+(function () {
+  'use strict';
 
-var SPEED_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=500000';
-var DEFAULT_TIMEOUT_MS = 15000;
-var DEFAULT_SPEED_BYTES = 500000;
+  // ── Safe accessors ─────────────────────────────────────────────────────────
 
-var KEY_LABELS = {
-  timestamp:        'Captured at',
-  connection_type:  'Connection type',
-  effective_type:   'Network generation',
-  downlink_mbps:    'Estimated downlink (Mbps)',
-  rtt_ms:           'Estimated RTT (ms)',
-  speed_mbps:       'Measured speed (Mbps)',
-  wifi_ssid:        'Wi-Fi network',
-  wifi_dbm:         'Wi-Fi signal (dBm)',
-  cell_dbm:         'Cell signal (dBm)',
-  operator:         'Operator'
-};
-
-function unavailable() { return 'unavailable'; }
-
-function safeGet(obj, key) {
-  try { return (obj && obj[key] != null) ? String(obj[key]) : unavailable(); }
-  catch (e) { return unavailable(); }
-}
-
-// ─── populateTable ────────────────────────────────────────────────────────────
-
-function populateTable(result) {
-  var tbody = document.getElementById('results-table');
-  if (!tbody) return;
-  tbody.innerHTML = '';
-  var container = document.getElementById('results-container');
-  if (container) container.style.display = 'block';
-
-  Object.keys(KEY_LABELS).forEach(function(key) {
-    if (!(key in result)) return;
-    var tr = document.createElement('tr');
-    var tdLabel = document.createElement('td');
-    tdLabel.textContent = KEY_LABELS[key];
-    var tdValue = document.createElement('td');
-    tdValue.className = 'default-answer-text-size';
-    tdValue.textContent = result[key];
-    tr.appendChild(tdLabel);
-    tr.appendChild(tdValue);
-    tbody.appendChild(tr);
-  });
-}
-
-// ─── Resume / read-only state on load ────────────────────────────────────────
-
-(function restoreOnLoad() {
-  var saved = (typeof fieldProperties !== 'undefined')
-              ? fieldProperties.CURRENT_ANSWER : '';
-  if (saved && saved.length > 2) {
+  function param(key, fallback) {
     try {
-      populateTable(JSON.parse(saved));
-    } catch (e) { /* ignore malformed */ }
+      var v = (typeof getPluginParameter === 'function') ? getPluginParameter(key) : null;
+      return (v != null && v !== '') ? v : fallback;
+    } catch (e) { return fallback; }
   }
-  if (typeof fieldProperties !== 'undefined' && fieldProperties.READONLY) {
-    var btn = document.getElementById('btn-capture');
-    if (btn) btn.style.display = 'none';
+
+  function currentAnswer() {
+    try { return fieldProperties.CURRENT_ANSWER || ''; } catch (e) { return ''; }
   }
-})();
 
-// ─── Phase 1: Web API ────────────────────────────────────────────────────────
+  // ── DOM refs ───────────────────────────────────────────────────────────────
 
-function collectWebApi() {
-  var conn = navigator.connection
-             || navigator.mozConnection
-             || navigator.webkitConnection
-             || null;
-  return {
-    connection_type: safeGet(conn, 'type'),
-    effective_type:  safeGet(conn, 'effectiveType'),
-    downlink_mbps:   safeGet(conn, 'downlink'),
-    rtt_ms:          safeGet(conn, 'rtt')
-  };
-}
+  var btnCapture  = document.getElementById('btn-capture');
+  var btnIcon     = document.getElementById('btn-icon');
+  var btnText     = document.getElementById('btn-text');
+  var statusMsg   = document.getElementById('status-msg');
+  var resultsCard = document.getElementById('results-card');
 
-// ─── Phase 2: Speed test ─────────────────────────────────────────────────────
+  function $val(id) { return document.getElementById(id); }
 
-function runSpeedTest(bytes, timeoutMs, callback) {
-  var url = SPEED_TEST_URL.replace('500000', String(bytes || DEFAULT_SPEED_BYTES));
-  var controller = new AbortController();
-  var timer = setTimeout(function() { controller.abort(); }, timeoutMs);
-  var t0 = Date.now();
-  fetch(url, { signal: controller.signal, cache: 'no-store' })
-    .then(function(res) { return res.blob(); })
-    .then(function(blob) {
-      clearTimeout(timer);
-      var elapsed = (Date.now() - t0) / 1000;
-      var mbps = ((blob.size * 8) / elapsed / 1e6).toFixed(2);
-      callback(null, mbps);
-    })
-    .catch(function(err) {
-      clearTimeout(timer);
-      callback(err.name === 'AbortError' ? 'timeout' : err.message, null);
+  // ── Status helpers ─────────────────────────────────────────────────────────
+
+  function setStatus(msg, type) {
+    if (!statusMsg) return;
+    statusMsg.textContent = msg;
+    statusMsg.className = type ? ('status-' + type) : '';
+  }
+
+  function setLoading(working) {
+    if (!btnCapture) return;
+    btnCapture.disabled = working;
+    if (btnIcon) btnIcon.classList.toggle('spinning', working);
+    if (btnText) btnText.textContent = working ? 'Measuring…' : 'Measure Network';
+  }
+
+  function showVal(id, text, isError) {
+    var el = $val(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'metric-value default-answer-text-size' + (isError ? ' has-error' : '');
+  }
+
+  function markLoading(id) {
+    var el = $val(id);
+    if (!el) return;
+    el.textContent = '…';
+    el.className = 'metric-value default-answer-text-size loading';
+  }
+
+  // ── Populate card from a stored result object ──────────────────────────────
+
+  function populateCard(data) {
+    if (!resultsCard) return;
+
+    // SIM
+    showVal('val-country',  data.sim_country      || '—');
+    showVal('val-operator', data.sim_operator     || '—');
+    showVal('val-opid',     data.sim_operator_id  || '—');
+
+    // Network type
+    var type = data.connection_type || '';
+    var eff  = data.effective_type  || '';
+    showVal('val-type', type && eff ? type + ' / ' + eff : (type || eff || 'unknown'));
+
+    // Latency
+    showVal('val-ping',   data.ping_ms   && data.ping_ms   !== 'unavailable' ? data.ping_ms   + ' ms' : 'unavailable');
+    showVal('val-jitter', data.jitter_ms && data.jitter_ms !== 'unavailable' ? data.jitter_ms + ' ms' : 'unavailable');
+
+    // Speed
+    function fmtSpeed(v, unit) {
+      return v && v !== 'unavailable' && v !== 'skipped' ? v + ' ' + unit : (v || 'unavailable');
+    }
+    showVal('val-download', fmtSpeed(data.download_mbps, 'Mbps'));
+    showVal('val-upload',   fmtSpeed(data.upload_mbps,   'Mbps'));
+
+    resultsCard.style.display = 'block';
+  }
+
+  // ── Phase 1: Carrier info via IP lookup (ipapi.co) ────────────────────────
+  // Returns country name, operator name, and ASN. Works on any platform when
+  // online. MCC/MNC codes are not available from IP lookup — operator_id shows
+  // the ASN (e.g. "AS20294") as a carrier identifier instead.
+
+  function collectSimInfo(timeoutMs) {
+    return new Promise(function (resolve) {
+      var unavailable = {
+        sim_country:     'unavailable',
+        sim_operator:    'unavailable',
+        sim_operator_id: 'unavailable',
+      };
+
+      var ctrl  = new AbortController();
+      var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+
+      fetch('https://ipapi.co/json/', { cache: 'no-store', signal: ctrl.signal })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          clearTimeout(timer);
+          // org field: "AS20294 MTN Nigeria Communications Limited"
+          var org      = data.org || '';
+          var operator = org.replace(/^AS\d+\s+/, '').trim() || 'unavailable';
+          var asn      = data.asn || (org.match(/^(AS\d+)/) ? org.match(/^(AS\d+)/)[1] : '');
+          resolve({
+            sim_country:     data.country_name || data.country_code || 'unavailable',
+            sim_operator:    operator,
+            sim_operator_id: asn || 'unavailable',
+          });
+        })
+        .catch(function () {
+          clearTimeout(timer);
+          resolve(unavailable);
+        });
     });
-}
-
-// ─── Phase 3: Android intent ─────────────────────────────────────────────────
-
-function collectAndroidIntent(callback) {
-  var empty = {
-    wifi_ssid: unavailable(),
-    wifi_dbm:  unavailable(),
-    cell_dbm:  unavailable(),
-    operator:  unavailable()
-  };
-
-  if (!document.documentElement.classList.contains('android-collect')) {
-    return callback(null, empty);
-  }
-  if (typeof launchIntent !== 'function') {
-    return callback(null, empty);
   }
 
-  launchIntent(
-    'android.intent.action.MAIN',
-    { 'package': 'com.wilysis.cellinfolite' },
-    function(error, result) {
-      // NCIL has no documented intent API; error is expected. Degrade gracefully.
-      var extras = (result && typeof result === 'object') ? result : {};
-      callback(null, {
-        wifi_ssid: safeGet(extras, 'wifi_ssid'),
-        wifi_dbm:  safeGet(extras, 'wifi_dbm'),
-        cell_dbm:  safeGet(extras, 'cell_dbm'),
-        operator:  safeGet(extras, 'operator')
+  // ── Phase 2: Web Network Info API ─────────────────────────────────────────
+
+  function collectWebApi() {
+    var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (!conn) {
+      return { connection_type: 'unavailable', effective_type: 'unavailable', downlink_mbps: 'unavailable', rtt_ms: 'unavailable' };
+    }
+    return {
+      connection_type: conn.type            || 'unknown',
+      effective_type:  conn.effectiveType   || 'unknown',
+      downlink_mbps:   conn.downlink != null ? String(conn.downlink) : 'unavailable',
+      rtt_ms:          conn.rtt      != null ? String(conn.rtt)      : 'unavailable',
+    };
+  }
+
+  // ── Phase 3: Ping + Jitter (5 sequential 1-byte fetches) ──────────────────
+
+  var PING_URL    = 'https://speed.cloudflare.com/__down?bytes=1';
+  var PING_PROBES = 5;
+
+  function probePingOnce(timeoutMs) {
+    return new Promise(function (resolve) {
+      var ctrl  = new AbortController();
+      var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+      var t0    = performance.now();
+      fetch(PING_URL, { cache: 'no-store', signal: ctrl.signal })
+        .then(function (r) { return r.arrayBuffer(); })
+        .then(function () { clearTimeout(timer); resolve(performance.now() - t0); })
+        .catch(function () { clearTimeout(timer); resolve(null); });
+    });
+  }
+
+  function runPingJitter(timeoutMs) {
+    var samples = [];
+    var i = 0;
+
+    function next() {
+      if (i >= PING_PROBES) {
+        if (samples.length === 0) return Promise.resolve({ ping_ms: 'unavailable', jitter_ms: 'unavailable' });
+        var mean     = samples.reduce(function (a, b) { return a + b; }, 0) / samples.length;
+        var variance = samples.reduce(function (a, b) { return a + Math.pow(b - mean, 2); }, 0) / samples.length;
+        return Promise.resolve({ ping_ms: String(Math.round(mean)), jitter_ms: String(Math.round(Math.sqrt(variance))) });
+      }
+      i++;
+      return probePingOnce(timeoutMs).then(function (ms) {
+        if (ms !== null) samples.push(ms);
+        return next();
       });
     }
-  );
-}
 
-// ─── Capture button handler ───────────────────────────────────────────────────
-
-document.getElementById('btn-capture').addEventListener('click', function() {
-  var btn = document.getElementById('btn-capture');
-  var statusEl = document.getElementById('status-msg');
-  btn.disabled = true;
-  statusEl.className = '';
-  statusEl.textContent = 'Capturing…';
-
-  var webData = collectWebApi();
-  var speedEnabled = (typeof getPluginParameter === 'function')
-                     ? getPluginParameter('speed_test') !== 'false'
-                     : true;
-  var speedBytes = parseInt(
-    (typeof getPluginParameter === 'function' ? getPluginParameter('speed_bytes') : null)
-    || DEFAULT_SPEED_BYTES, 10);
-  var timeoutMs  = parseInt(
-    (typeof getPluginParameter === 'function' ? getPluginParameter('timeout_ms') : null)
-    || DEFAULT_TIMEOUT_MS, 10);
-
-  function finish(speedMbps, androidData) {
-    var now = new Date();
-    var result = Object.assign(
-      { timestamp: now.toISOString() },
-      webData,
-      { speed_mbps: speedMbps },
-      androidData
-    );
-    setAnswer(JSON.stringify(result));
-    populateTable(result);
-    statusEl.textContent = 'Captured at '
-      + ('0' + now.getHours()).slice(-2) + ':'
-      + ('0' + now.getMinutes()).slice(-2);
-    statusEl.className = 'status-success';
-    btn.disabled = false;
+    return next();
   }
 
-  function afterSpeed(speedMbps) {
-    collectAndroidIntent(function(err, androidData) {
-      finish(speedMbps, androidData);
+  // ── Phase 4: Download speed ───────────────────────────────────────────────
+
+  function runDownload(bytes, timeoutMs) {
+    var ctrl  = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+    var t0    = performance.now();
+
+    return fetch('https://speed.cloudflare.com/__down?bytes=' + bytes, { cache: 'no-store', signal: ctrl.signal })
+      .then(function (r) { return r.arrayBuffer(); })
+      .then(function (buf) {
+        clearTimeout(timer);
+        var elapsed = (performance.now() - t0) / 1000;
+        return { download_mbps: ((buf.byteLength * 8) / elapsed / 1e6).toFixed(2) };
+      })
+      .catch(function (err) {
+        clearTimeout(timer);
+        return { download_mbps: err.name === 'AbortError' ? 'timeout' : 'unavailable' };
+      });
+  }
+
+  // ── Phase 5: Upload speed ─────────────────────────────────────────────────
+
+  function runUpload(bytes, timeoutMs) {
+    var ctrl  = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+    var t0    = performance.now();
+
+    return fetch('https://speed.cloudflare.com/__up', {
+      method: 'POST', body: new Uint8Array(bytes), cache: 'no-store', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    })
+      .then(function (r) { return r.text(); })
+      .then(function () {
+        clearTimeout(timer);
+        var elapsed = (performance.now() - t0) / 1000;
+        return { upload_mbps: ((bytes * 8) / elapsed / 1e6).toFixed(2) };
+      })
+      .catch(function (err) {
+        clearTimeout(timer);
+        return { upload_mbps: err.name === 'AbortError' ? 'timeout' : 'unavailable' };
+      });
+  }
+
+  // ── Capture orchestration ─────────────────────────────────────────────────
+
+  function capture() {
+    var doSpeed     = param('speed_test',    'true')   !== 'false';
+    var speedBytes  = parseInt(param('speed_bytes',  '500000'), 10);
+    var uploadBytes = parseInt(param('upload_bytes', '200000'), 10);
+    var timeoutMs   = parseInt(param('timeout_ms',   '15000'),  10);
+
+    setLoading(true);
+    setStatus('Measuring…', 'working');
+    ['val-country', 'val-operator', 'val-opid',
+     'val-type', 'val-ping', 'val-jitter', 'val-download', 'val-upload'].forEach(markLoading);
+    if (resultsCard) resultsCard.style.display = 'block';
+
+    collectSimInfo(timeoutMs)
+      .then(function (simInfo) {
+        showVal('val-country',  simInfo.sim_country);
+        showVal('val-operator', simInfo.sim_operator);
+        showVal('val-opid',     simInfo.sim_operator_id);
+
+        var webInfo = collectWebApi();
+        showVal('val-type',
+          webInfo.connection_type && webInfo.effective_type
+            ? webInfo.connection_type + ' / ' + webInfo.effective_type
+            : webInfo.connection_type || webInfo.effective_type || 'unknown');
+
+        setStatus('Measuring ping…', 'working');
+        return runPingJitter(timeoutMs).then(function (pingResult) {
+          showVal('val-ping',   pingResult.ping_ms   !== 'unavailable' ? pingResult.ping_ms   + ' ms' : 'unavailable');
+          showVal('val-jitter', pingResult.jitter_ms !== 'unavailable' ? pingResult.jitter_ms + ' ms' : 'unavailable');
+
+          if (!doSpeed) {
+            return [simInfo, webInfo, pingResult, { download_mbps: 'skipped' }, { upload_mbps: 'skipped' }];
+          }
+          setStatus('Measuring speed…', 'working');
+          return Promise.all([runDownload(speedBytes, timeoutMs), runUpload(uploadBytes, timeoutMs)])
+            .then(function (speeds) { return [simInfo, webInfo, pingResult, speeds[0], speeds[1]]; });
+        });
+      })
+      .then(function (parts) {
+        var simInfo    = parts[0];
+        var webInfo    = parts[1];
+        var pingResult = parts[2];
+        var dlResult   = parts[3];
+        var ulResult   = parts[4];
+
+        showVal('val-download',
+          dlResult.download_mbps !== 'unavailable' && dlResult.download_mbps !== 'skipped'
+            ? dlResult.download_mbps + ' Mbps' : dlResult.download_mbps);
+        showVal('val-upload',
+          ulResult.upload_mbps !== 'unavailable' && ulResult.upload_mbps !== 'skipped'
+            ? ulResult.upload_mbps + ' Mbps' : ulResult.upload_mbps);
+
+        var result = {
+          timestamp:       new Date().toISOString(),
+          sim_country:     simInfo.sim_country,
+          sim_operator:    simInfo.sim_operator,
+          sim_operator_id: simInfo.sim_operator_id,
+          connection_type: webInfo.connection_type,
+          effective_type:  webInfo.effective_type,
+          downlink_mbps:   webInfo.downlink_mbps,
+          rtt_ms:          webInfo.rtt_ms,
+          ping_ms:         pingResult.ping_ms,
+          jitter_ms:       pingResult.jitter_ms,
+          download_mbps:   dlResult.download_mbps,
+          upload_mbps:     ulResult.upload_mbps,
+        };
+
+        setAnswer(JSON.stringify(result));
+
+        if (typeof setMetaData === 'function') {
+          setMetaData(JSON.stringify({
+            timestamp:       result.timestamp,
+            sim_country:     result.sim_country,
+            sim_operator:    result.sim_operator,
+            sim_operator_id: result.sim_operator_id,
+            connection_type: result.connection_type,
+            effective_type:  result.effective_type,
+            ping_ms:         result.ping_ms,
+            jitter_ms:       result.jitter_ms,
+            download_mbps:   result.download_mbps,
+            upload_mbps:     result.upload_mbps,
+          }));
+        }
+
+        setStatus('Measured at ' + new Date().toLocaleTimeString(), 'success');
+        setLoading(false);
+      })
+      .catch(function (err) {
+        setStatus('Error: ' + (err.message || err), 'error');
+        setLoading(false);
+      });
+  }
+
+  // ── Button listener ───────────────────────────────────────────────────────
+
+  if (btnCapture) {
+    btnCapture.addEventListener('click', capture);
+  }
+
+  // ── Required globals ──────────────────────────────────────────────────────
+
+  function clearAnswer() {
+    ['val-country', 'val-operator', 'val-opid',
+     'val-type', 'val-ping', 'val-jitter', 'val-download', 'val-upload'].forEach(function (id) {
+      var el = $val(id);
+      if (el) { el.textContent = '—'; el.className = 'metric-value default-answer-text-size'; }
     });
+    if (resultsCard) resultsCard.style.display = 'none';
+    setStatus('', '');
+    if (typeof setMetaData === 'function') setMetaData('');
   }
 
-  if (speedEnabled) {
-    runSpeedTest(speedBytes, timeoutMs, function(err, mbps) {
-      afterSpeed(err ? ('error: ' + err) : mbps);
-    });
-  } else {
-    afterSpeed('disabled');
+  function setFocus() {
+    if (btnCapture && !btnCapture.disabled) btnCapture.focus();
   }
-});
 
-// ─── Required globals ────────────────────────────────────────────────────────
+  window.clearAnswer = clearAnswer;
+  window.setFocus    = setFocus;
 
-function clearAnswer() {
-  var tbody = document.getElementById('results-table');
-  if (tbody) tbody.innerHTML = '';
-  var container = document.getElementById('results-container');
-  if (container) container.style.display = 'none';
-  var statusEl = document.getElementById('status-msg');
-  if (statusEl) { statusEl.textContent = ''; statusEl.className = ''; }
-}
+  // ── Resume / read-only restore ────────────────────────────────────────────
 
-function setFocus() {
-  var btn = document.getElementById('btn-capture');
-  if (btn && !btn.disabled) btn.focus();
-}
+  (function restoreOnLoad() {
+    var saved = currentAnswer();
+    if (!saved || saved.length < 2) return;
+    try {
+      var data = JSON.parse(saved);
+      populateCard(data);
+      setStatus('Measured at ' + (data.timestamp ? new Date(data.timestamp).toLocaleTimeString() : '?'), 'success');
+    } catch (e) {}
+  }());
+
+}());

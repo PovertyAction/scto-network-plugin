@@ -86,6 +86,9 @@
     <label>timeout_ms
       <input id="p-timeout-ms" type="text" value="15000">
     </label>
+    <label>upload_bytes
+      <input id="p-upload-bytes" type="text" value="200000">
+    </label>
 
     <hr>
     <button onclick="reloadPreview()">&#8635; Reload preview</button>
@@ -94,6 +97,10 @@
 
     <div class="section-title">Saved answer</div>
     <textarea id="saved-answer" readonly style="height:80px; background:#1a1a1a; color:#8f8;"></textarea>
+
+    <div class="section-title">Metadata (plug-in-metadata)</div>
+    <label for="saved-metadata" style="display:none">Metadata output</label>
+    <textarea id="saved-metadata" readonly style="height:60px; background:#1a1a1a; color:#af8;"></textarea>
 
     <div class="section-title">Log</div>
     <div id="log"></div>
@@ -124,9 +131,10 @@
     var hint       = document.getElementById('fp-hint').value;
     var curAnswer  = document.getElementById('fp-current-answer').value.trim();
     var readonly   = document.getElementById('fp-readonly').checked;
-    var speedTest  = document.getElementById('p-speed-test').value;
-    var speedBytes = document.getElementById('p-speed-bytes').value;
-    var timeoutMs  = document.getElementById('p-timeout-ms').value;
+    var speedTest    = document.getElementById('p-speed-test').value;
+    var speedBytes   = document.getElementById('p-speed-bytes').value;
+    var timeoutMs    = document.getElementById('p-timeout-ms').value;
+    var uploadBytes  = document.getElementById('p-upload-bytes').value;
 
     document.getElementById('platform-badge').textContent = platform;
 
@@ -160,9 +168,10 @@
         .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '');
 
       var params = {
-        speed_test:   speedTest,
-        speed_bytes:  speedBytes,
-        timeout_ms:   timeoutMs
+        speed_test:    speedTest,
+        speed_bytes:   speedBytes,
+        upload_bytes:  uploadBytes,
+        timeout_ms:    timeoutMs
       };
 
       var hostScript = `
@@ -178,10 +187,17 @@
         };
         window.setAnswer = function(val) {
           parent.document.getElementById('saved-answer').value = val;
-          parent.log('setAnswer called: ' + val.substring(0, 80) + (val.length > 80 ? '…' : ''));
+          parent.log('setAnswer: ' + val.substring(0, 100) + (val.length > 100 ? '…' : ''));
         };
+        window._metadata = '';
+        window.setMetaData = function(val) {
+          window._metadata = val;
+          parent.document.getElementById('saved-metadata').value = val;
+          parent.log('setMetaData: ' + val.substring(0, 100) + (val.length > 100 ? '…' : ''));
+        };
+        window.getMetaData = function() { return window._metadata; };
         window.launchIntent = function(intent, params, cb) {
-          parent.log('launchIntent called: ' + intent);
+          parent.log('launchIntent: ' + intent);
           setTimeout(function() { cb('no intent handler in preview', null); }, 200);
         };
       `;
@@ -213,6 +229,7 @@
       var iframe = document.getElementById('preview-frame');
       iframe.contentWindow.clearAnswer();
       document.getElementById('saved-answer').value = '';
+      document.getElementById('saved-metadata').value = '';
       log('clearAnswer() called');
     } catch(e) { log('ERROR: ' + e.message); }
   }

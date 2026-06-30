@@ -103,7 +103,7 @@ function validateDirectory(dir) {
   const templatePath = resolve(dir, 'template.html');
   if (existsSync(templatePath)) {
     const html = readFileSync(templatePath, 'utf8');
-    for (const id of ['btn-capture', 'status-msg', 'results-table']) {
+    for (const id of ['btn-capture', 'status-msg', 'results-card']) {
       if (!html.includes(`id="${id}"`)) {
         warn(`template.html missing id="${id}" — script.js expects this element`);
       } else {

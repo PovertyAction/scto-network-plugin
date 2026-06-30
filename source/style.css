@@ -4,80 +4,156 @@
   font-family: inherit;
 }
 
-.plugin-label {
+.fp-label {
   display: block;
   margin-bottom: 4px;
+  font-weight: 500;
 }
 
-.plugin-hint {
+.fp-hint {
   display: block;
-  margin-bottom: 8px;
-  color: #555;
+  margin-bottom: 10px;
+  color: #666;
 }
+
+/* ── Button ─────────────────────────────────────── */
 
 #btn-capture {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
   padding: 10px 16px;
-  background-color: #c8202f;
-  color: #ffffff;
+  background: #c8202f;
+  color: #fff;
   border: none;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 1em;
   font-family: inherit;
+  font-weight: 500;
   cursor: pointer;
 }
 
-#btn-capture:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+#btn-capture:active    { background: #a31929; }
+#btn-capture:disabled  { opacity: 0.55; cursor: not-allowed; }
+
+.btn-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
 }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.btn-icon.spinning { animation: spin 0.9s linear infinite; }
+
+/* ── Status message ─────────────────────────────── */
 
 #status-msg {
-  display: block;
   margin-top: 8px;
+  font-size: 0.875em;
   min-height: 1.2em;
-  font-size: 0.9em;
 }
 
-.status-success {
-  color: #2e7d32;
-}
+.status-success { color: #2e7d32; }
+.status-error   { color: #c62828; }
+.status-working { color: #555; }
 
-.status-error {
-  color: #c62828;
-}
+/* ── Results card ───────────────────────────────── */
 
-.results-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin-top: 12px;
-}
-
-.results-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid #e0e0e0;
-  vertical-align: top;
-}
-
-.results-table tr:nth-child(odd) td {
-  background-color: #f9f9f9;
-}
-
-.results-table tr:nth-child(even) td {
-  background-color: #ffffff;
-}
-
-.results-table td:first-child {
-  font-weight: bold;
-  width: 50%;
-}
-
-.is-read-only #btn-capture {
+.results-card {
   display: none;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.13);
+  margin-top: 14px;
+  overflow: hidden;
 }
 
-.android-collect #btn-capture {
-  font-size: 1.1em;
+/* ── Section headers ─────────────────────────────── */
+
+.section-header {
+  padding: 6px 14px 5px;
+  font-size: 0.72em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #888;
+  background: #f8f8f8;
+  border-bottom: 1px solid #ebebeb;
 }
+
+/* ── Metric rows ─────────────────────────────────── */
+
+.metric-row {
+  display: flex;
+  align-items: center;
+  padding: 11px 14px;
+  border-bottom: 1px solid #f2f2f2;
+}
+
+.metric-row:last-child { border-bottom: none; }
+
+.metric-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-right: 12px;
+}
+
+.metric-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* SIM icons */
+.icon-country  { background: #fce4ec; color: #880e4f; }
+.icon-operator { background: #fff8e1; color: #f57f17; }
+.icon-opid     { background: #ede7f6; color: #4527a0; }
+
+/* Network icons */
+.icon-type     { background: #e3f2fd; color: #1565c0; }
+.icon-ping     { background: #fff3e0; color: #e65100; }
+.icon-jitter   { background: #f3e5f5; color: #6a1b9a; }
+.icon-download { background: #e8f5e9; color: #2e7d32; }
+.icon-upload   { background: #e0f2f1; color: #00695c; }
+
+.metric-label {
+  flex: 1;
+  font-weight: 500;
+  color: #444;
+  font-size: 0.95em;
+}
+
+.metric-value {
+  font-weight: 600;
+  color: #111;
+  text-align: right;
+}
+
+.metric-value.loading {
+  color: #bbb;
+  font-weight: 400;
+  font-style: italic;
+}
+
+.metric-value.has-error {
+  color: #c62828;
+  font-weight: 400;
+  font-size: 0.85em;
+}
+
+/* ── Read-only ──────────────────────────────────── */
+
+.is-read-only #btn-capture { display: none; }
+
+/* ── Android tweaks ─────────────────────────────── */
+
+.android-collect #btn-capture  { font-size: 1.05em; min-height: 52px; }
+.android-collect .metric-row   { padding: 13px 14px; }
