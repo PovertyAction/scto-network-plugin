@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '1.2.0';
 
   // ── Safe accessors ─────────────────────────────────────────────────────────
 
@@ -88,10 +88,12 @@
     resultsCard.style.display = 'block';
   }
 
-  // ── Phase 1: Carrier info via IP lookup ───────────────────────────────────
-  // Tries ipinfo.io first (50k/month free), falls back to ipapi.co (1k/day).
-  // Returns country, operator name, and ASN identifier.
-  // MCC/MNC codes are not available from IP lookup.
+  // ── Phase 1: Carrier info ─────────────────────────────────────────────────
+  // Android: try the IPA Network Info companion APK first (real MCC/MNC via
+  // TelephonyManager). Falls back to IP lookup if the APK is not installed.
+  // Web/iOS: IP lookup only.
+
+  var COMPANION_INTENT = 'com.ipa.networkinfo.GET_SIM_INFO';
 
   var IP_LOOKUP_ENDPOINTS = [
     {
@@ -120,7 +122,7 @@
     },
   ];
 
-  function collectSimInfo(timeoutMs) {
+  function collectSimInfoIp(timeoutMs) {
     var perEndpointMs = Math.min(timeoutMs, 8000);
     var unavailable = { sim_country: 'unavailable', sim_operator: 'unavailable', sim_operator_id: 'unavailable' };
 
@@ -138,7 +140,6 @@
         .then(function (data) {
           clearTimeout(timer);
           var result = ep.parse(data);
-          // If we got nothing useful, try the next endpoint
           if (result.sim_operator === 'unavailable' && result.sim_country === 'unavailable') {
             return tryEndpoint(i + 1);
           }
@@ -151,6 +152,32 @@
     }
 
     return tryEndpoint(0);
+  }
+
+  function collectSimInfo(timeoutMs) {
+    const isAndroid = document.documentElement.classList.contains('android-collect');
+    if (!isAndroid || typeof launchIntent !== 'function') {
+      return collectSimInfoIp(timeoutMs);
+    }
+
+    return new Promise(function (resolve) {
+      try {
+        launchIntent(COMPANION_INTENT, {}, function (error, result) {
+          if (!error && result && result.status === 'ok') { // NOSONAR — optional chain avoided for old WebView compat
+            resolve({
+              sim_country:     result.sim_country      || 'unavailable',
+              sim_operator:    result.sim_operator_name || 'unavailable',
+              sim_operator_id: result.sim_operator      || 'unavailable',
+            });
+          } else {
+            collectSimInfoIp(timeoutMs).then(resolve);
+          }
+        });
+      } catch (e) {
+        console.warn('[network-cell-info] companion intent unavailable:', e);
+        collectSimInfoIp(timeoutMs).then(resolve);
+      }
+    });
   }
 
   // ── Phase 2: Web Network Info API ─────────────────────────────────────────

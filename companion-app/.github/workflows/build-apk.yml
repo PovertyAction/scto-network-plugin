@@ -1,0 +1,39 @@
+name: Build APK
+
+on:
+  push:
+    paths:
+      - 'companion-app/**'
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      # Downloads Gradle 8.2 directly — no gradle-wrapper.jar needed in the repo
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.2'
+
+      - name: Build debug APK
+        working-directory: companion-app
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-network-info-debug
+          path: companion-app/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 90

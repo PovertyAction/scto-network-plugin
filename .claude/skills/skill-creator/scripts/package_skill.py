@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Skill Packager - Creates a distributable zip file of a skill folder
+"""Skill Packager - Creates a distributable zip file of a skill folder.
 
 Usage:
     python utils/package_skill.py <path/to/skill-folder> [output-directory]
@@ -86,7 +86,7 @@ def package_skill(skill_path, output_dir=None):
 
 
 def main():
-    """Main entry point for skill packager script."""
+    """Run the skill packager."""
     if len(sys.argv) < 2:
         print(
             "Usage: python utils/package_skill.py <path/to/skill-folder> [output-directory]"
