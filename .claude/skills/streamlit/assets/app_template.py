@@ -1,4 +1,4 @@
-"""Basic Streamlit App Template
+"""Basic Streamlit App Template.
 
 A minimal template for creating a Streamlit application with best practices.
 """
@@ -33,7 +33,7 @@ def load_data(filepath):
 
 # Main app logic
 def main():
-    """Main application entry point."""
+    """Run the main application."""
     # Initialize state
     init_session_state()
 

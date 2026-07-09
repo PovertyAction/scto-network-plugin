@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create Streamlit App Script
+"""Create Streamlit App Script.
 
 Generate a new Streamlit application from templates.
 """
@@ -106,7 +106,7 @@ font = "sans serif"
 
 
 def main():
-    """Main entry point."""
+    """Run the app creator."""
     parser = argparse.ArgumentParser(
         description="Create a new Streamlit application from template"
     )

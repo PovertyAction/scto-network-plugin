@@ -128,6 +128,6 @@ npx serve .
 # then open http://localhost:3000/test/preview.html
 ```
 
-The harness lets you toggle between `web-collect` and `android-collect`
+The harness allows you to toggle between `web-collect` and `android-collect`
 platforms, set `CURRENT_ANSWER` to test resume state, toggle read-only mode,
 and call `clearAnswer()` / `setFocus()` directly.

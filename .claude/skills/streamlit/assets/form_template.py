@@ -1,4 +1,4 @@
-"""Streamlit Form Template
+"""Streamlit Form Template.
 
 Template for creating forms with validation and state management.
 """
@@ -94,7 +94,7 @@ def reset_form():
 
 # Main app
 def main():
-    """Main application."""
+    """Run the main application."""
     init_session_state()
 
     st.title("📝 Form Example")
