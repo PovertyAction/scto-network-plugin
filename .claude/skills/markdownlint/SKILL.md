@@ -39,8 +39,8 @@ Use this skill when users:
 ### Key Project Rules
 
 - **MD040 (fenced-code-language)**: ALWAYS specify a language for code fences. Never use plain ` ``` ` without a language identifier.
-    - ✅ Good: ` ```bash `, ` ```python `, ` ```json `
-    - ❌ Bad: ` ``` ` (no language specified)
+  - ✅ Good: ` ```bash `, ` ```python `, ` ```json `
+  - ❌ Bad: ` ``` ` (no language specified)
 - **MD007 (unordered-list-indent)**: Use 2-space indentation for lists
 - **MD033 (no-inline-html)**: Disabled - inline HTML is allowed
 - **MD041 (first-line-h1)**: Disabled - files don't need to start with H1

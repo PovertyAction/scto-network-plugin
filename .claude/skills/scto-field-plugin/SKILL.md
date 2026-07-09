@@ -8,9 +8,10 @@ description: Use this skill when building or modifying SurveyCTO field plug-ins 
 Field plug-ins are HTML/CSS/JS bundles that **take over the rendering of a single form field** in SurveyCTO Collect (Android), SurveyCTO Collect for iOS, and web forms. A plug-in renders inside a WebView/iframe and communicates with the form host through a JavaScript bridge.
 
 Authoritative upstream sources:
-- [Developer docs home](https://github.com/surveycto/field-plug-in-resources/blob/master/docs/developer-docs-home.md)
-- [Plug-in definition](https://github.com/surveycto/field-plug-in-resources/blob/master/docs/plug-in-definition.md)
-- [API reference](https://github.com/surveycto/field-plug-in-resources/blob/master/docs/api-reference.md)
+
+- [Developer docs home](https://github.com/surveycto/field-plug-in-resources/blob/main/docs/developer-docs-home.md)
+- [Plug-in definition](https://github.com/surveycto/field-plug-in-resources/blob/main/docs/plug-in-definition.md)
+- [API reference](https://github.com/surveycto/field-plug-in-resources/blob/main/docs/api-reference.md)
 
 ## Supported field types
 
@@ -90,9 +91,11 @@ They **cannot** be attached to `date`, `time`, `geopoint`, `image`, `audio`, `vi
 ```html
 <img src="{{PLUGINDIR}}/icon.png" alt="">
 ```
+
 ```css
 .bg { background-image: url("{{PLUGINDIR}}/bg.png"); }
 ```
+
 ```js
 img.src = "{{PLUGINDIR}}/icon.png";
 ```
@@ -297,7 +300,7 @@ Open `test/preview.html` in a browser (serve from project root, e.g. `npx serve 
 
 - Renders the four source files against editable fixtures
 - Stubs the host JS bridge (`setAnswer`, `setMetaData`, `getMetaData`, `launchIntent`, `getPluginParameter`, `fieldProperties`)
-- Lets you toggle `web-collect` / `android-collect` document classes
+- Let's you toggle `web-collect` / `android-collect` document classes
 - Shows the saved answer and metadata in real time
 
 Re-render after every code change.
@@ -315,6 +318,7 @@ Console edits are session-scoped and **not** saved to the zip — copy fixes bac
 ### 3. Real devices (required)
 
 Before deploying widely, test on:
+
 - SurveyCTO Collect on a representative Android device
 - SurveyCTO Collect for iOS
 - At least one desktop browser for web forms
@@ -388,9 +392,9 @@ var isIOS     = document.documentElement.classList.contains('ios-collect');
 
 ## Quick-reference links
 
-- [Developer docs home](https://github.com/surveycto/field-plug-in-resources/blob/master/docs/developer-docs-home.md)
-- [Plug-in definition](https://github.com/surveycto/field-plug-in-resources/blob/master/docs/plug-in-definition.md)
-- [API reference](https://github.com/surveycto/field-plug-in-resources/blob/master/docs/api-reference.md)
+- [Developer docs home](https://github.com/surveycto/field-plug-in-resources/blob/main/docs/developer-docs-home.md)
+- [Plug-in definition](https://github.com/surveycto/field-plug-in-resources/blob/main/docs/plug-in-definition.md)
+- [API reference](https://github.com/surveycto/field-plug-in-resources/blob/main/docs/api-reference.md)
 - [Using field plug-ins (product docs)](https://docs.surveycto.com/02-designing-forms/03-advanced-topics/06.using-field-plug-ins.html)
 - [Testing field plug-ins (product docs)](https://docs.surveycto.com/02-designing-forms/03-advanced-topics/07.testing-field-plug-ins.html)
 - [Field plug-in catalog](https://support.surveycto.com/hc/en-us/articles/360045235134-Field-plug-in-catalog)
