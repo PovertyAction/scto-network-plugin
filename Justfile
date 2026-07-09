@@ -88,9 +88,19 @@ fmt-all: lint-py fmt-python lint-sql fmt-markdown
 pre-commit-run:
     pre-commit run
 
+# One-time setup: install Android SDK CLI tools and required SDK components
+# Prerequisites: winget install Microsoft.OpenJDK.17   &&   winget install Gradle.Gradle
+setup-android-sdk:
+    powershell -ExecutionPolicy Bypass -File companion-app\setup-android-sdk.ps1
+
+# Build the companion Android APK (requires setup-android-sdk to have been run once)
+build-companion-apk:
+    cd companion-app && gradle assembleDebug
+    @echo "APK: companion-app\app\build\outputs\apk\debug\app-debug.apk"
+
 [windows]
 pre-install:
-    winget install Casey.Just astral-sh.uv GitHub.cli Posit.Quarto OpenJS.NodeJS
+    winget install Casey.Just astral-sh.uv GitHub.cli Posit.Quarto OpenJS.NodeJS Microsoft.OpenJDK.17 Gradle.Gradle
     npm install -g markdownlint-cli
 
 [linux]
