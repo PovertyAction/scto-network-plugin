@@ -102,6 +102,8 @@ build-companion-apk:
 pre-install:
     winget install Casey.Just astral-sh.uv GitHub.cli Posit.Quarto OpenJS.NodeJS Microsoft.OpenJDK.17 Gradle.Gradle
     npm install -g markdownlint-cli
+    iwr -useb get.scoop.sh | iex
+    scoop install gradle
 
 [linux]
 pre-install:
