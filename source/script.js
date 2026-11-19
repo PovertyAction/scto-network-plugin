@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.3.1';
 
   // ── Safe accessors ─────────────────────────────────────────────────────────
 
@@ -59,6 +59,27 @@
     el.className = 'metric-value default-answer-text-size loading';
   }
 
+  // Numeric speeds get a unit; status strings (unavailable/timeout/skipped) don't
+  function fmtMbps(v) {
+    if (!v) return 'unavailable';
+    return isNaN(parseFloat(v)) ? v : v + ' Mbps';
+  }
+
+  // iOS WebKit (Safari, SurveyCTO Collect for iOS) has no Network Information
+  // API, so connection type is never available there. Say so instead of
+  // showing "unavailable / unavailable". Stored values are left unchanged.
+  function fmtType(type, eff) {
+    var noType = !type || type === 'unavailable';
+    var noEff  = !eff  || eff  === 'unavailable';
+    if (noType && noEff) {
+      return document.documentElement.classList.contains('ios-collect')
+        ? 'Not reported on iOS' : 'Not reported by device';
+    }
+    if (noType) return eff;
+    if (noEff)  return type;
+    return type + ' / ' + eff;
+  }
+
   // ── Populate card from a stored result object ──────────────────────────────
 
   function populateCard(data) {
@@ -70,20 +91,15 @@
     showVal('val-opid',     data.sim_operator_id  || '—');
 
     // Network type
-    var type = data.connection_type || '';
-    var eff  = data.effective_type  || '';
-    showVal('val-type', type && eff ? type + ' / ' + eff : (type || eff || 'unknown'));
+    showVal('val-type', fmtType(data.connection_type, data.effective_type));
 
     // Latency
     showVal('val-ping',   data.ping_ms   && data.ping_ms   !== 'unavailable' ? data.ping_ms   + ' ms' : 'unavailable');
     showVal('val-jitter', data.jitter_ms && data.jitter_ms !== 'unavailable' ? data.jitter_ms + ' ms' : 'unavailable');
 
     // Speed
-    function fmtSpeed(v, unit) {
-      return v && v !== 'unavailable' && v !== 'skipped' ? v + ' ' + unit : (v || 'unavailable');
-    }
-    showVal('val-download', fmtSpeed(data.download_mbps, 'Mbps'));
-    showVal('val-upload',   fmtSpeed(data.upload_mbps,   'Mbps'));
+    showVal('val-download', fmtMbps(data.download_mbps));
+    showVal('val-upload',   fmtMbps(data.upload_mbps));
 
     resultsCard.style.display = 'block';
   }
@@ -195,9 +211,13 @@
     };
   }
 
-  // ── Phase 3: Ping + Jitter (5 sequential 1-byte fetches) ──────────────────
+  // ── Phase 3: Ping + Jitter ────────────────────────────────────────────────
+  // One warm-up request opens the TCP/TLS connection (discarded), then
+  // PING_PROBES timed requests reuse it. Ping = median, jitter = mean absolute
+  // difference between consecutive samples (as Ookla/Cloudflare report it).
 
-  var PING_URL    = 'https://speed.cloudflare.com/__down?bytes=1';
+  var SPEED_HOST  = 'https://speed.cloudflare.com';
+  var PING_URL    = SPEED_HOST + '/__down?bytes=0';
   var PING_PROBES = 5;
 
   function probePingOnce(timeoutMs) {
@@ -212,16 +232,30 @@
     });
   }
 
+  function median(arr) {
+    var s = arr.slice().sort(function (a, b) { return a - b; });
+    var m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+
   function runPingJitter(timeoutMs) {
     var samples = [];
     var i = 0;
 
     function next() {
       if (i >= PING_PROBES) {
-        if (samples.length === 0) return Promise.resolve({ ping_ms: 'unavailable', jitter_ms: 'unavailable' });
-        var mean     = samples.reduce(function (a, b) { return a + b; }, 0) / samples.length;
-        var variance = samples.reduce(function (a, b) { return a + Math.pow(b - mean, 2); }, 0) / samples.length;
-        return Promise.resolve({ ping_ms: String(Math.round(mean)), jitter_ms: String(Math.round(Math.sqrt(variance))) });
+        if (samples.length === 0) {
+          return Promise.resolve({ ping_ms: 'unavailable', jitter_ms: 'unavailable', rtt: null });
+        }
+        var jitter = 0;
+        for (var k = 1; k < samples.length; k++) jitter += Math.abs(samples[k] - samples[k - 1]);
+        if (samples.length > 1) jitter /= (samples.length - 1);
+        var med = median(samples);
+        return Promise.resolve({
+          ping_ms:   String(Math.round(med)),
+          jitter_ms: String(Math.round(jitter)),
+          rtt:       med,
+        });
       }
       i++;
       return probePingOnce(timeoutMs).then(function (ms) {
@@ -230,59 +264,105 @@
       });
     }
 
-    return next();
+    // Warm-up probe: result discarded
+    return probePingOnce(timeoutMs).then(next);
   }
 
-  // ── Phase 4: Download speed ───────────────────────────────────────────────
+  // ── Phase 4/5: Throughput (download / upload) ─────────────────────────────
+  // Uses XHR progress events so the clock runs only while data is moving:
+  // the window starts at the first progress event (after DNS, TCP/TLS and
+  // CORS preflight have finished) and ends at the last byte. The transfer is
+  // capped at `maxBytes` and stopped after `maxMs`; if stopped early, speed
+  // is computed from the bytes moved so far rather than discarded.
 
-  function runDownload(bytes, timeoutMs) {
-    var ctrl  = new AbortController();
-    var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
-    var t0    = performance.now();
+  var MIN_WINDOW_MS = 150;
 
-    return fetch('https://speed.cloudflare.com/__down?bytes=' + bytes, { cache: 'no-store', signal: ctrl.signal })
-      .then(function (r) { return r.arrayBuffer(); })
-      .then(function (buf) {
+  function measureTransfer(isUpload, maxBytes, maxMs, rttMs) {
+    return new Promise(function (resolve) {
+      var xhr    = new XMLHttpRequest();
+      var source = isUpload ? xhr.upload : xhr;
+      var tStart = performance.now();
+      var tFirst = null, bFirst = 0, tLast = null, bLast = 0;
+      var done   = false;
+      var timer;
+
+      function finish(completed) {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
-        var elapsed = (performance.now() - t0) / 1000;
-        return { download_mbps: ((buf.byteLength * 8) / elapsed / 1e6).toFixed(2) };
-      })
-      .catch(function (err) {
-        clearTimeout(timer);
-        return { download_mbps: err.name === 'AbortError' ? 'timeout' : 'unavailable' };
-      });
+
+        // Preferred: progress window (excludes connection setup)
+        if (tFirst !== null && bLast > bFirst && (tLast - tFirst) >= MIN_WINDOW_MS) {
+          return resolve(((bLast - bFirst) * 8 / ((tLast - tFirst) / 1000) / 1e6).toFixed(2));
+        }
+        // Fast link finished in one or two progress events: fall back to
+        // total time minus one round trip.
+        if (completed) {
+          var elapsed = performance.now() - tStart;
+          var net     = Math.max(elapsed - (rttMs || 0), elapsed * 0.25);
+          return resolve((maxBytes * 8 / (net / 1000) / 1e6).toFixed(2));
+        }
+        resolve(bLast > 0 ? 'timeout' : 'unavailable');
+      }
+
+      source.onprogress = function (e) {
+        var now = performance.now();
+        if (tFirst === null) { tFirst = now; bFirst = e.loaded; }
+        tLast = now;
+        bLast = e.loaded;
+      };
+
+      xhr.onload = function () {
+        if (xhr.status < 200 || xhr.status >= 300) return finish(false);
+        if (!isUpload) {
+          // Final chunk may not have produced a progress event
+          tLast = performance.now();
+          bLast = (xhr.response && xhr.response.byteLength) || bLast;
+        }
+        finish(true);
+      };
+      xhr.onerror   = function () { finish(false); };
+      xhr.ontimeout = function () { finish(false); };
+
+      timer = setTimeout(function () {
+        finish(false);
+        try { xhr.abort(); } catch (e) {}
+      }, maxMs);
+
+      try {
+        if (isUpload) {
+          xhr.open('POST', SPEED_HOST + '/__up');
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          xhr.send(new Uint8Array(maxBytes));
+        } else {
+          xhr.open('GET', SPEED_HOST + '/__down?bytes=' + maxBytes + '&r=' + Date.now());
+          xhr.responseType = 'arraybuffer';
+          xhr.send();
+        }
+      } catch (e) {
+        finish(false);
+      }
+    });
   }
 
-  // ── Phase 5: Upload speed ─────────────────────────────────────────────────
+  function runDownload(bytes, durationMs, rttMs) {
+    return measureTransfer(false, bytes, durationMs, rttMs)
+      .then(function (v) { return { download_mbps: v }; });
+  }
 
-  function runUpload(bytes, timeoutMs) {
-    var ctrl  = new AbortController();
-    var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
-    var t0    = performance.now();
-
-    return fetch('https://speed.cloudflare.com/__up', {
-      method: 'POST', body: new Uint8Array(bytes), cache: 'no-store', signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/octet-stream' },
-    })
-      .then(function (r) { return r.text(); })
-      .then(function () {
-        clearTimeout(timer);
-        var elapsed = (performance.now() - t0) / 1000;
-        return { upload_mbps: ((bytes * 8) / elapsed / 1e6).toFixed(2) };
-      })
-      .catch(function (err) {
-        clearTimeout(timer);
-        return { upload_mbps: err.name === 'AbortError' ? 'timeout' : 'unavailable' };
-      });
+  function runUpload(bytes, durationMs, rttMs) {
+    return measureTransfer(true, bytes, durationMs, rttMs)
+      .then(function (v) { return { upload_mbps: v }; });
   }
 
   // ── Capture orchestration ─────────────────────────────────────────────────
 
   function capture() {
     var doSpeed     = param('speed_test',    'true')   !== 'false';
-    var speedBytes  = parseInt(param('speed_bytes',  '500000'), 10);
-    var uploadBytes = parseInt(param('upload_bytes', '200000'), 10);
-    var timeoutMs   = parseInt(param('timeout_ms',   '15000'),  10);
+    var speedBytes  = parseInt(param('speed_bytes',  '10000000'), 10);
+    var uploadBytes = parseInt(param('upload_bytes', '5000000'),  10);
+    var timeoutMs   = parseInt(param('timeout_ms',   '15000'),    10);
+    var durationMs  = parseInt(param('duration_ms',  '8000'),     10);
 
     setLoading(true);
     setStatus('Measuring…', 'working');
@@ -297,10 +377,7 @@
         showVal('val-opid',     simInfo.sim_operator_id);
 
         var webInfo = collectWebApi();
-        showVal('val-type',
-          webInfo.connection_type && webInfo.effective_type
-            ? webInfo.connection_type + ' / ' + webInfo.effective_type
-            : webInfo.connection_type || webInfo.effective_type || 'unknown');
+        showVal('val-type', fmtType(webInfo.connection_type, webInfo.effective_type));
 
         setStatus('Measuring ping…', 'working');
         return runPingJitter(timeoutMs).then(function (pingResult) {
@@ -310,9 +387,15 @@
           if (!doSpeed) {
             return [simInfo, webInfo, pingResult, { download_mbps: 'skipped' }, { upload_mbps: 'skipped' }];
           }
-          setStatus('Measuring speed…', 'working');
-          return Promise.all([runDownload(speedBytes, timeoutMs), runUpload(uploadBytes, timeoutMs)])
-            .then(function (speeds) { return [simInfo, webInfo, pingResult, speeds[0], speeds[1]]; });
+          // Run sequentially so download and upload don't compete for the link
+          setStatus('Measuring download…', 'working');
+          return runDownload(speedBytes, durationMs, pingResult.rtt).then(function (dl) {
+            showVal('val-download', fmtMbps(dl.download_mbps));
+            setStatus('Measuring upload…', 'working');
+            return runUpload(uploadBytes, durationMs, pingResult.rtt).then(function (ul) {
+              return [simInfo, webInfo, pingResult, dl, ul];
+            });
+          });
         });
       })
       .then(function (parts) {
@@ -322,12 +405,8 @@
         var dlResult   = parts[3];
         var ulResult   = parts[4];
 
-        showVal('val-download',
-          dlResult.download_mbps !== 'unavailable' && dlResult.download_mbps !== 'skipped'
-            ? dlResult.download_mbps + ' Mbps' : dlResult.download_mbps);
-        showVal('val-upload',
-          ulResult.upload_mbps !== 'unavailable' && ulResult.upload_mbps !== 'skipped'
-            ? ulResult.upload_mbps + ' Mbps' : ulResult.upload_mbps);
+        showVal('val-download', fmtMbps(dlResult.download_mbps));
+        showVal('val-upload',   fmtMbps(ulResult.upload_mbps));
 
         var result = {
           timestamp:       new Date().toISOString(),

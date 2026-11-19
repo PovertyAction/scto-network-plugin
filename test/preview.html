@@ -81,13 +81,16 @@
       </select>
     </label>
     <label>speed_bytes
-      <input id="p-speed-bytes" type="text" value="500000">
+      <input id="p-speed-bytes" type="text" value="10000000">
     </label>
     <label>timeout_ms
       <input id="p-timeout-ms" type="text" value="15000">
     </label>
     <label>upload_bytes
-      <input id="p-upload-bytes" type="text" value="200000">
+      <input id="p-upload-bytes" type="text" value="5000000">
+    </label>
+    <label>duration_ms
+      <input id="p-duration-ms" type="text" value="8000">
     </label>
 
     <hr>
@@ -135,6 +138,7 @@
     var speedBytes   = document.getElementById('p-speed-bytes').value;
     var timeoutMs    = document.getElementById('p-timeout-ms').value;
     var uploadBytes  = document.getElementById('p-upload-bytes').value;
+    var durationMs   = document.getElementById('p-duration-ms').value;
 
     document.getElementById('platform-badge').textContent = platform;
 
@@ -171,7 +175,8 @@
         speed_test:    speedTest,
         speed_bytes:   speedBytes,
         upload_bytes:  uploadBytes,
-        timeout_ms:    timeoutMs
+        timeout_ms:    timeoutMs,
+        duration_ms:   durationMs
       };
 
       var hostScript = `

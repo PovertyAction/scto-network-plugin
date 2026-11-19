@@ -69,8 +69,10 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `speed_test` | `"true"` | Set `"false"` to skip the fetch speed test (useful for offline-only deployments) |
-| `speed_bytes` | `"500000"` | Payload size for the speed test in bytes |
-| `timeout_ms` | `"15000"` | Speed test abort timeout in milliseconds |
+| `speed_bytes` | `"10000000"` | Maximum download size per capture, in bytes (data cap) |
+| `upload_bytes` | `"5000000"` | Maximum upload size per capture, in bytes (data cap) |
+| `duration_ms` | `"8000"` | Maximum time for each of download and upload; on slow links the speed is computed from the data moved so far |
+| `timeout_ms` | `"15000"` | Per-request timeout for the ping probes and carrier lookup, in milliseconds |
 
 ---
 

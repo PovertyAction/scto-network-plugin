@@ -119,7 +119,9 @@ Feature-detect before reading — mark fields `"unavailable"` if `navigator.conn
 
 ### Phase 2 — Speed test (measured)
 
-Fetch `https://speed.cloudflare.com/__down?bytes=500000`, measure elapsed time → `speed_mbps`. Abort after `timeout_ms` via `AbortController`. Skipped if `speed_test='false'`.
+Ping: one discarded warm-up request to `speed.cloudflare.com/__down?bytes=0`, then 5 probes; `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples.
+
+Download (`/__down`) then upload (`/__up`), run **sequentially**, via XHR progress events. The timing window runs from the first progress event to the last byte, so DNS/TLS/preflight setup is excluded. Each direction is capped at `speed_bytes` / `upload_bytes` and stopped after `duration_ms`; a stopped transfer still reports speed from the bytes moved. Skipped if `speed_test='false'`.
 
 ### Phase 3 — Android intent (Android Collect only)
 
@@ -141,8 +143,10 @@ On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and popu
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `speed_test` | `"true"` | Set `"false"` to skip fetch speed test |
-| `speed_bytes` | `"500000"` | Payload size in bytes |
-| `timeout_ms` | `"15000"` | Speed test abort timeout |
+| `speed_bytes` | `"10000000"` | Max download bytes per capture (data cap) |
+| `upload_bytes` | `"5000000"` | Max upload bytes per capture (data cap) |
+| `duration_ms` | `"8000"` | Max time per direction; partial transfer still yields a speed |
+| `timeout_ms` | `"15000"` | Per-request timeout for ping probes and carrier lookup |
 
 Usage in form `appearance` column:
 
