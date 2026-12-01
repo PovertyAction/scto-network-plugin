@@ -271,7 +271,7 @@
     return ms;
   }
 
-  function warmUp(timeoutMs) {
+  function openConnectionGetColo(timeoutMs) {
     var ctrl  = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
     return fetch(TRACE_URL, { cache: 'no-store', signal: ctrl.signal })
@@ -335,7 +335,7 @@
       });
     }
 
-    return warmUp(timeoutMs).then(function (c) { colo = c; return next(); });
+    return openConnectionGetColo(timeoutMs).then(function (c) { colo = c; return next(); });
   }
 
   // ── Phase 4/5: Throughput (download / upload) ─────────────────────────────
