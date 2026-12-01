@@ -59,9 +59,10 @@
     el.className = 'metric-value default-answer-text-size loading';
   }
 
-  // Numeric speeds get a unit; status strings (unavailable/timeout/skipped) don't
+  // Numeric speeds get a unit; status strings (unavailable/skipped/...) don't
   function fmtMbps(v) {
     if (!v) return 'unavailable';
+    if (v === 'insufficient_data') return 'too little data to measure';
     return isNaN(parseFloat(v)) ? v : v + ' Mbps';
   }
 
@@ -315,7 +316,7 @@
     function next() {
       if (i >= PING_PROBES) {
         if (samples.length === 0) {
-          return Promise.resolve({ ping_ms: 'unavailable', jitter_ms: 'unavailable', rtt: null, server_colo: colo });
+          return Promise.resolve({ ping_ms: 'unavailable', jitter_ms: 'unavailable', server_colo: colo });
         }
         var jitter = 0;
         for (var k = 1; k < samples.length; k++) jitter += Math.abs(samples[k] - samples[k - 1]);
@@ -324,7 +325,6 @@
         return Promise.resolve({
           ping_ms:     String(Math.round(med)),
           jitter_ms:   String(Math.round(jitter)),
-          rtt:         med,
           server_colo: colo,
         });
       }
@@ -339,86 +339,110 @@
   }
 
   // ── Phase 4/5: Throughput (download / upload) ─────────────────────────────
-  // Each direction runs as a series of requests ("chunks") of growing size,
-  // CHUNK_SIZES then the last size repeated, until the byte cap or the time
-  // budget (`duration_ms`) runs out. The first small chunk is a warm-up: it
-  // gives slow links a quick reading and is left out of the result whenever
-  // a later chunk was measured. Speed = total bytes / total measured time
-  // across the chunks used, i.e. sustained throughput, not one burst.
+  // Each direction runs as a series of requests ("chunks"): 100 kB, 1 MB,
+  // then 2.5 MB repeated, until the byte cap or the time budget
+  // (`duration_ms`) runs out. Once a speed is known, each chunk is also sized
+  // to finish in the time left, so the last one isn't cut off. Each chunk
+  // yields at most one sample: bytes moved over the time they took.
   //
-  // Download: the clock for each chunk runs from its first progress event to
-  // its last byte, so request set-up and server processing are excluded.
+  // Download sample: progress-event deltas, from the first progress event
+  // (the baseline: connection set-up and server processing are already over)
+  // to the last byte. If the time budget ends (or the request fails) first,
+  // the window runs to that moment, so time spent stalled counts. A window shorter than MIN_SAMPLE_MS is rejected: browsers space
+  // progress events ~50 ms apart, so a shorter window means the bytes came
+  // out of a buffer in one burst, not off the network. (Seen in testing with
+  // antivirus HTTPS scanning, which holds the whole response, then releases
+  // it in a few ms; the same applies to any proxy that buffers responses.)
   //
-  // Upload: XHR upload progress events can't be used for timing. They count
-  // bytes handed to the phone's send buffer, not bytes the server received;
-  // in testing a single event reported a whole 4 MB body "sent" after 150 ms
-  // while the server took ~1 s to receive it. Instead each chunk is timed
-  // from Resource Timing: requestStart (request sent) to responseStart (the
-  // server has received everything and replied), minus one round trip.
-  // Server-Timing is NOT subtracted here: for /__up, cfSpeedWorker is the
-  // time the server spent receiving the body, i.e. the transfer itself.
-  // Without Resource Timing: send to load, minus one round trip.
+  // Upload sample: the server's own receive time for the body (Server-Timing
+  // cfSpeedWorker on /__up), measured from when the body starts arriving to
+  // when it has all arrived. Checked against curl --limit-rate at 2, 4 and
+  // 8 Mbps: it matched client-side transfer time to within ~20 ms. Browser
+  // upload progress events are NOT used: they count bytes handed to the
+  // phone's send buffer, and in testing reported a 4 MB body finished after
+  // 150 ms while the server took ~1 s to receive it. An upload cut off by the
+  // time budget gives no sample, since how much of it arrived is unknown.
+  //
+  // No sample is estimated (e.g. by subtracting a ping RTT from total time).
+  // The first (100 kB) chunk is a warm-up dominated by TCP slow start and is
+  // never used. If the remaining samples add up to less than MIN_TOTAL_MS the
+  // result is 'insufficient_data'.
 
-  var MIN_WINDOW_MS = 150;
   var CHUNK_SIZES   = [100000, 1000000, 2500000];
   var MIN_CHUNK     = 10000;
+  var MIN_SAMPLE_MS = 50;    // one XHR progress interval
+  var MIN_TOTAL_MS  = 150;   // three progress intervals
+  var FIT_FRACTION = 0.7;   // size the next chunk to use 70% of the time left
 
-  // Resolves to { bytes, ms, completed } or null when nothing was measured.
-  function measureChunk(isUpload, size, maxMs, rttMs) {
+  // Resolves to { sample: {bytes, ms} | null, completed, progressed, stop }.
+  //   completed:  the request finished within the time budget
+  //   progressed: any data was seen moving (to tell 'insufficient_data'
+  //               from 'unavailable')
+  //   stop:       later chunks can't produce a sample either
+  function measureChunk(isUpload, size, maxMs) {
     return new Promise(function (resolve) {
-      var xhr    = new XMLHttpRequest();
-      var source = isUpload ? xhr.upload : xhr;
-      var tStart = performance.now();
-      var tFirst = null, bFirst = 0, tLast = null, bLast = 0;
-      var done   = false;
-      var timer;
-
-      function result(bytes, ms, completed) {
-        return (bytes > 0 && ms > 0) ? { bytes: bytes, ms: ms, completed: completed } : null;
-      }
-
       var url = isUpload
         ? SPEED_HOST + '/__up?r=' + Date.now() + '-' + (probeSeq++)
         : SPEED_HOST + '/__down?bytes=' + size + '&r=' + Date.now() + '-' + (probeSeq++);
+      var xhr    = new XMLHttpRequest();
+      var tFirst = null, bFirst = 0, tLast = null, bLast = 0;
+      var progressed = false;
+      var done   = false;
+      var timer;
 
-      function finishLoaded() {
-        var now = performance.now();
-        if (isUpload) {
-          var e    = timingEntry(url);
-          var span = (e && e.requestStart && e.responseStart)
-            ? e.responseStart - e.requestStart
-            : now - tStart;
-          return result(size, Math.max(span - (rttMs || 0), span * 0.25), true);
-        }
-        if (tFirst !== null && (now - tFirst) >= MIN_WINDOW_MS) {
-          return result(size - bFirst, now - tFirst, true);
-        }
-        // Too few progress events: total time minus one round trip
-        var elapsed = now - tStart;
-        return result(size, Math.max(elapsed - (rttMs || 0), elapsed * 0.25), true);
+      function downloadSample() {
+        var db = bLast - bFirst, dt = tLast - tFirst;
+        return (tFirst !== null && db > 0 && dt >= MIN_SAMPLE_MS) ? { bytes: db, ms: dt } : null;
       }
 
-      function finish(loaded) {
+      function uploadSample() {
+        var e = timingEntry(url);
+        var ms = 0;
+        ((e && e.serverTiming) || []).forEach(function (st) {
+          if (st.name === 'cfSpeedWorker') ms = st.duration || 0;
+        });
+        return ms > 0 ? { bytes: size, ms: ms } : null;
+      }
+
+      function finish(completed) {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        if (loaded) return resolve(finishLoaded());
-        // Stopped early: use the bytes moved so far
-        if (tFirst !== null && (tLast - tFirst) >= MIN_WINDOW_MS) {
-          return resolve(result(bLast - bFirst, tLast - tFirst, false));
+        var sample = null, stop = false;
+        if (isUpload) {
+          if (completed) {
+            sample = uploadSample();
+            stop = !sample;   // no Server-Timing on this device: no upload sample
+          }
+        } else {
+          // Cut off by the deadline or an error: the window runs to now, so
+          // a stall after the last progress event counts against the speed.
+          if (!completed && tFirst !== null) tLast = performance.now();
+          sample = downloadSample();
         }
-        resolve(null);
+        resolve({ sample: sample, completed: completed, progressed: progressed || completed, stop: stop });
       }
 
-      source.onprogress = function (e) {
-        var now = performance.now();
-        if (tFirst === null) { tFirst = now; bFirst = e.loaded; }
-        tLast = now;
-        bLast = e.loaded;
-      };
+      if (isUpload) {
+        xhr.upload.onprogress = function (e) { if (e.loaded > 0) progressed = true; };
+      } else {
+        xhr.onprogress = function (e) {
+          var now = performance.now();
+          if (e.loaded > 0) progressed = true;
+          if (tFirst === null) { tFirst = now; bFirst = e.loaded; }
+          tLast = now;
+          bLast = e.loaded;
+        };
+      }
 
       xhr.onload = function () {
-        finish(xhr.status >= 200 && xhr.status < 300);
+        var ok = xhr.status >= 200 && xhr.status < 300;
+        if (ok && !isUpload && tFirst !== null) {
+          // The last bytes may not have fired a progress event
+          tLast = performance.now();
+          bLast = (xhr.response && xhr.response.byteLength) || bLast;
+        }
+        finish(ok);
       };
       xhr.onerror   = function () { finish(false); };
       xhr.ontimeout = function () { finish(false); };
@@ -444,43 +468,48 @@
     });
   }
 
-  // Resolves to { mbps, bytes, ms }. mbps is a number string, or 'timeout'
-  // (data moved but too little to measure) or 'unavailable' (no data moved).
-  function runThroughput(isUpload, capBytes, durationMs, rttMs) {
-    var deadline  = performance.now() + durationMs;
-    var chunks    = [];
-    var sent      = 0;
-    var i         = 0;
+  // Resolves to { mbps, bytes, ms }. mbps is a number string, or
+  // 'insufficient_data' (data moved but too little was measured) or
+  // 'unavailable' (no data moved: offline, blocked or server error).
+  function runThroughput(isUpload, capBytes, durationMs) {
+    var deadline   = performance.now() + durationMs;
+    var samples    = [];   // excludes the warm-up chunk
+    var lastRate   = null; // bytes/ms of the latest sample, warm-up included
+    var requested  = 0;
+    var progressed = false;
+    var i          = 0;
 
     function summarise() {
-      var used = chunks.length > 1 ? chunks.slice(1) : chunks;   // drop warm-up
-      // An upload stopped mid-way still has unsent bytes in the send buffer
-      // counted as sent, so prefer completed upload chunks when there are any.
-      if (isUpload) {
-        var whole = used.filter(function (c) { return c.completed; });
-        if (whole.length) used = whole;
-      }
-      var bytes = 0, ms = 0;
-      used.forEach(function (c) { bytes += c.bytes; ms += c.ms; });
-      if (!bytes || !ms) {
-        return { mbps: sent > 0 ? 'timeout' : 'unavailable', bytes: 'unavailable', ms: 'unavailable' };
+      var t = { bytes: 0, ms: 0 };
+      samples.forEach(function (s) { t.bytes += s.bytes; t.ms += s.ms; });
+      if (t.ms < MIN_TOTAL_MS || t.bytes <= 0) {
+        var status = progressed ? 'insufficient_data' : 'unavailable';
+        return { mbps: status, bytes: status, ms: status };
       }
       return {
-        mbps:  (bytes * 8 / (ms / 1000) / 1e6).toFixed(2),
-        bytes: String(bytes),
-        ms:    String(Math.round(ms)),
+        mbps:  (t.bytes * 8 / (t.ms / 1000) / 1e6).toFixed(2),
+        bytes: String(t.bytes),
+        ms:    String(Math.round(t.ms)),
       };
     }
 
     function next() {
       var remainingMs = deadline - performance.now();
-      var size = Math.min(CHUNK_SIZES[Math.min(i, CHUNK_SIZES.length - 1)], capBytes - sent);
-      if (remainingMs < MIN_WINDOW_MS || size < MIN_CHUNK) return Promise.resolve(summarise());
+      var size = Math.min(CHUNK_SIZES[Math.min(i, CHUNK_SIZES.length - 1)], capBytes - requested);
+      if (lastRate !== null) {
+        size = Math.min(size, Math.floor(lastRate * remainingMs * FIT_FRACTION));
+      }
+      if (remainingMs <= 0 || size < MIN_CHUNK) return Promise.resolve(summarise());
+      var isWarmUp = (i === 0);
       i++;
-      sent += size;
-      return measureChunk(isUpload, size, remainingMs, rttMs).then(function (c) {
-        if (c) chunks.push(c);
-        if (!c || !c.completed) return summarise();   // error or out of time
+      requested += size;
+      return measureChunk(isUpload, size, remainingMs).then(function (c) {
+        if (c.progressed) progressed = true;
+        if (c.sample) {
+          lastRate = c.sample.bytes / c.sample.ms;
+          if (!isWarmUp) samples.push(c.sample);
+        }
+        if (!c.completed || c.stop) return summarise();   // out of time, error, or no timing
         return next();
       });
     }
@@ -488,14 +517,14 @@
     return next();
   }
 
-  function runDownload(bytes, durationMs, rttMs) {
-    return runThroughput(false, bytes, durationMs, rttMs).then(function (r) {
+  function runDownload(bytes, durationMs) {
+    return runThroughput(false, bytes, durationMs).then(function (r) {
       return { download_mbps: r.mbps, download_bytes: r.bytes, download_ms: r.ms };
     });
   }
 
-  function runUpload(bytes, durationMs, rttMs) {
-    return runThroughput(true, bytes, durationMs, rttMs).then(function (r) {
+  function runUpload(bytes, durationMs) {
+    return runThroughput(true, bytes, durationMs).then(function (r) {
       return { upload_mbps: r.mbps, upload_bytes: r.bytes, upload_ms: r.ms };
     });
   }
@@ -538,10 +567,10 @@
           }
           // Run sequentially so download and upload don't compete for the link
           setStatus('Measuring download…', 'working');
-          return runDownload(speedBytes, durationMs, pingResult.rtt).then(function (dl) {
+          return runDownload(speedBytes, durationMs).then(function (dl) {
             showVal('val-download', fmtMbps(dl.download_mbps));
             setStatus('Measuring upload…', 'working');
-            return runUpload(uploadBytes, durationMs, pingResult.rtt).then(function (ul) {
+            return runUpload(uploadBytes, durationMs).then(function (ul) {
               return [simInfo, webInfo, pingResult, dl, ul];
             });
           });

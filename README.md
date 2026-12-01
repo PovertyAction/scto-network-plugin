@@ -91,6 +91,11 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 - **Speed test requires internet.** If the device is offline, `ping_ms`,
   `download_mbps` and `upload_mbps` are `"unavailable"` (or `"skipped"` if
   `speed_test='false'`). The capture still completes with the remaining fields.
+- **`insufficient_data` means data moved but too little was timed to give a
+  speed.** It happens when `duration_ms` or the byte cap is too small, and on
+  devices whose antivirus or proxy scans HTTPS traffic: these hold each
+  download until it is complete, so its speed can't be seen from the browser.
+  Upload is timed by the server and is not affected.
 - **Speed is single-connection and capped.** Each direction stops at the byte
   cap or `duration_ms`. On fast links the default 10 MB download finishes in
   about 1–2 s; raise `speed_bytes` for a longer, steadier test at the cost of
