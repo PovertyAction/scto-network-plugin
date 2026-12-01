@@ -31,7 +31,18 @@ downstream `calculate` fields.
 
 The plug-in metadata (`plug-in-metadata()`) carries the same values plus
 `download_bytes`, `download_ms`, `upload_bytes` and `upload_ms`: the data and
-time each speed was computed from. Use them to flag very short tests.
+time each speed was computed from. Use them to flag very short tests. It also
+carries `ping_samples` (each probe in ms, space-separated) and `ping_method`
+(`resource` or `elapsed`, how the probes were timed), to trace an unusual
+jitter value to its cause.
+
+`download_error` and `upload_error` (metadata only) say why a speed is missing:
+`none` when it was measured, otherwise one of `network_error` (request failed,
+e.g. blocked or offline), `http_<status>`, `timed_out`, `send_failed`,
+`no_server_timing` (upload finished but the server's timing header was not
+readable), `no_progress`, `burst` (download released all at once by a buffer,
+e.g. antivirus HTTPS scanning), `too_short` or `unknown`. During a capture the
+reason is also shown on screen, e.g. "too little data to measure (burst)".
 
 Fields marked `"unavailable"` are never null — they degrade gracefully when
 the platform or API is not accessible.
