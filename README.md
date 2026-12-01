@@ -55,16 +55,26 @@ In your form's XLSForm `survey` sheet, add a `text` field with:
 
 ### 3. Extract values (optional)
 
-Add `calculate` fields to parse individual metrics from the stored JSON string:
+Add a `calculate` field for each value you need. SurveyCTO has no JSON
+function, and `regex()` only returns `true`/`false`, so split the stored text
+on `"` with `item-at()`: each value sits two items after its key.
 
 ```text
-if(string-length(${cell_data_raw})>2, regex(${cell_data_raw}, '"effective_type":"([^"]+)"'), '')
-if(string-length(${cell_data_raw})>2, regex(${cell_data_raw}, '"download_mbps":"([^"]+)"'), '')
-if(string-length(${cell_data_raw})>2, regex(${cell_data_raw}, '"timestamp":"([^"]+)"'), '')
+if(item-index('"', ${cell_data_raw}, 'download_mbps') >= 0, item-at('"', ${cell_data_raw}, item-index('"', ${cell_data_raw}, 'download_mbps') + 2), '')
 ```
 
-See `extras/sample-form/network-cell-info-sample-form.xlsx` for a complete
-working example.
+Replace `download_mbps` with any field name from the table above. The lookup
+is by name, so it doesn't depend on field order, and a field missing from an
+older answer returns `''`. For the metadata-only fields (`download_bytes`,
+`download_ms`, `upload_bytes`, `upload_ms`), first add a `calculate` field
+`plugin_meta` with `plug-in-metadata(${cell_data_raw})`, and use `${plugin_meta}`
+in place of `${cell_data_raw}`.
+
+Values are text, and may be a status such as `unavailable` or
+`insufficient_data`. Wrap them in `number()` only after checking for those.
+
+See `extras/sample-form/network-cell-info-sample-form.xlsx` for every field
+extracted this way.
 
 ---
 
