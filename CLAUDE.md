@@ -119,19 +119,33 @@ Feature-detect before reading — mark fields `"unavailable"` if `navigator.conn
 
 ### Phase 2 — Speed test (measured)
 
-Fetch `https://speed.cloudflare.com/__down?bytes=500000`, measure elapsed time → `speed_mbps`. Abort after `timeout_ms` via `AbortController`. Skipped if `speed_test='false'`.
+Ping: warm-up request to `speed.cloudflare.com/cdn-cgi/trace` (opens the connection and gives `server_colo`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples. Metadata keeps `ping_samples` and `ping_method` (`resource`/`elapsed`) for diagnosis.
+
+**Read Server-Timing from the response header** (`r.headers.get` / `xhr.getResponseHeader('server-timing')`; Cloudflare CORS-exposes it), not from Resource Timing `serverTiming`. On iOS Safari the Resource Timing entry wasn't usable when the response finished, so 1.4.0 got no upload timing at all ("too little data") on an iPhone.
+
+Download (`/__down`) then upload (`/__up`), run **sequentially**, each as a series of chunks (100 kB, 1 MB, then 2.5 MB repeated) until `speed_bytes` / `upload_bytes` or `duration_ms` runs out. Once a rate is known, each chunk is sized to fit 70% of the time left. Each chunk gives at most one sample; speed = total sample bytes / total sample time. The 100 kB warm-up chunk is never used (slow start).
+
+- Download sample: progress-event deltas, first progress event → last byte. If the budget ends or the request fails first, the window runs to that moment (not the last progress event), so stalls count. Rejected if the window is under 50 ms (one progress interval): that is a buffer releasing data, not the network. Antivirus HTTPS scanning (e.g. Bitdefender on the dev machine) holds the whole response and releases it in a few ms, so **browser download speed cannot be measured on such a machine** — it reports `insufficient_data`. Use a Node harness or a real device to test download.
+- Upload sample: Server-Timing header `cfSpeedWorker` on `/__up` = the server's receive time for the body. Matched client transfer time within ~20 ms at 2/4/8 Mbps (`curl --limit-rate`). **Do not use upload progress events** — they count bytes put in the send buffer (a 4 MB body showed as sent in 150 ms while the server took ~1 s). An upload cut off by the budget gives no sample.
+- **Never estimate a sample** (e.g. total time minus ping RTT). If samples total under 150 ms → `insufficient_data`; if no data moved → `unavailable`.
+- Every chunk without a sample records a reason; the result carries the last one as `download_error` / `upload_error` in metadata (`none` on success) and the card shows it during capture, e.g. "too little data to measure (no server timing)". This is what makes a field screenshot diagnosable — keep it when changing failure paths.
+
+Skipped if `speed_test='false'`.
 
 ### Phase 3 — Android intent (Android Collect only)
 
-Branch on `document.documentElement.classList.contains('android-collect')`. Attempt `launchIntent` for telephony data; Network Cell Info Lite has no intent API so this is expected to fail — fall through gracefully, marking `wifi_ssid`, `wifi_dbm`, `cell_dbm`, `operator` as `"unavailable"`.
+Branch on `document.documentElement.classList.contains('android-collect')`. Attempt `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`) for SIM operator; if it fails, fall back to an IP lookup (ipinfo.io, then ipapi.co). `operator_source` records which (`sim` / `ip`). Signal bars/dBm are not collected — the survey asks for them separately.
 
 ### Phase 4 — Assemble and store
 
 ```js
 setAnswer(JSON.stringify({
-  timestamp, connection_type, effective_type, downlink_mbps,
-  rtt_ms, speed_mbps, wifi_ssid, wifi_dbm, cell_dbm, operator
+  timestamp, plugin_version, platform, operator_source,
+  sim_country, sim_operator, sim_operator_id,
+  connection_type, effective_type, downlink_mbps, rtt_ms,
+  ping_ms, jitter_ms, server_colo, download_mbps, upload_mbps
 }));
+// setMetaData() carries the same plus download_bytes/_ms, upload_bytes/_ms
 ```
 
 On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and populate `#results-table` immediately (resume/read-only restore).
@@ -141,8 +155,10 @@ On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and popu
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `speed_test` | `"true"` | Set `"false"` to skip fetch speed test |
-| `speed_bytes` | `"500000"` | Payload size in bytes |
-| `timeout_ms` | `"15000"` | Speed test abort timeout |
+| `speed_bytes` | `"10000000"` | Max download bytes per capture (data cap) |
+| `upload_bytes` | `"5000000"` | Max upload bytes per capture (data cap) |
+| `duration_ms` | `"8000"` | Max time per direction; partial transfer still yields a speed |
+| `timeout_ms` | `"15000"` | Per-request timeout for ping probes and carrier lookup |
 
 Usage in form `appearance` column:
 
