@@ -119,21 +119,29 @@ Feature-detect before reading — mark fields `"unavailable"` if `navigator.conn
 
 ### Phase 2 — Speed test (measured)
 
-Ping: one discarded warm-up request to `speed.cloudflare.com/__down?bytes=0`, then 5 probes; `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples.
+Ping: warm-up request to `speed.cloudflare.com/cdn-cgi/trace` (opens the connection and gives `server_colo`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples.
 
-Download (`/__down`) then upload (`/__up`), run **sequentially**, via XHR progress events. The timing window runs from the first progress event to the last byte, so DNS/TLS/preflight setup is excluded. Each direction is capped at `speed_bytes` / `upload_bytes` and stopped after `duration_ms`; a stopped transfer still reports speed from the bytes moved. Skipped if `speed_test='false'`.
+Download (`/__down`) then upload (`/__up`), run **sequentially**, each as a series of chunks (100 kB, 1 MB, then 2.5 MB repeated) until `speed_bytes` / `upload_bytes` or `duration_ms` runs out. The first chunk is a warm-up, dropped when later chunks exist. Speed = total bytes / total measured time.
+
+- Download chunk: first XHR progress event → last byte.
+- Upload chunk: Resource Timing `requestStart` → `responseStart`, minus one RTT. **Do not use upload progress events** — they count bytes put in the send buffer (a 4 MB body showed as sent in 150 ms while the server took ~1 s). **Do not subtract `cfSpeedWorker` for uploads** — on `/__up` it is the server's body-receive time, i.e. the transfer itself.
+
+Skipped if `speed_test='false'`.
 
 ### Phase 3 — Android intent (Android Collect only)
 
-Branch on `document.documentElement.classList.contains('android-collect')`. Attempt `launchIntent` for telephony data; Network Cell Info Lite has no intent API so this is expected to fail — fall through gracefully, marking `wifi_ssid`, `wifi_dbm`, `cell_dbm`, `operator` as `"unavailable"`.
+Branch on `document.documentElement.classList.contains('android-collect')`. Attempt `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`) for SIM operator; if it fails, fall back to an IP lookup (ipinfo.io, then ipapi.co). `operator_source` records which (`sim` / `ip`). Signal bars/dBm are not collected — the survey asks for them separately.
 
 ### Phase 4 — Assemble and store
 
 ```js
 setAnswer(JSON.stringify({
-  timestamp, connection_type, effective_type, downlink_mbps,
-  rtt_ms, speed_mbps, wifi_ssid, wifi_dbm, cell_dbm, operator
+  timestamp, plugin_version, platform, operator_source,
+  sim_country, sim_operator, sim_operator_id,
+  connection_type, effective_type, downlink_mbps, rtt_ms,
+  ping_ms, jitter_ms, server_colo, download_mbps, upload_mbps
 }));
+// setMetaData() carries the same plus download_bytes/_ms, upload_bytes/_ms
 ```
 
 On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and populate `#results-table` immediately (resume/read-only restore).
