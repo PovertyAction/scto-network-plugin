@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this project is
 
-A SurveyCTO field plug-in that collects cellular and Wi-Fi signal metrics inside SurveyCTO Collect on Android. Built for IPA Nigeria's MNCNH project to measure network quality at health facilities during data collection.
+A SurveyCTO field plug-in that measures the internet connection a device is using (operator, internet provider, connection type, ping, jitter, loss, download/upload speed) inside SurveyCTO Collect (Android, iOS) and web forms. Originally built by IPA to measure network quality at health facilities in Nigeria. Public, Apache-2.0.
 
 Form designers attach `network-cell-info.fieldplugin.zip` to a form and set a `text` field's `appearance` to `custom-network-cell-info`. The plug-in captures signal data and stores it as a JSON string; downstream `calculate` fields in the form extract individual metrics.
 
@@ -74,7 +74,7 @@ just get-started   # install dev tools (codespell, pre-commit) and git hooks
 
 ### `template.html`
 
-Mustache template rendered before `script.js` loads.
+Mustache template rendered before `script.js` loads. SurveyCTO loads `style.css` and `script.js` itself — no `<link>`/`<script>` tags.
 
 - Always triple-brace `{{{LABEL}}}` and `{{{HINT}}}` — they may contain HTML.
 - Read `{{CURRENT_ANSWER}}` to seed UI on load/resume.
@@ -82,7 +82,10 @@ Mustache template rendered before `script.js` loads.
 - Required DOM ids that `script.js` depends on exactly:
   - `#btn-capture` — capture trigger
   - `#status-msg` — status text
-  - `#results-table` — `<tbody>` where metric rows are injected
+  - `#results-card` — card shown once there are values
+  - `#plugin-version` — version badge
+  - `#val-*` — one span per displayed value (`VAL_IDS` in `script.js`)
+  - `test/check.mjs` fails if any of these is missing
 
 ### `style.css`
 
@@ -105,35 +108,37 @@ Read parameters with `getPluginParameter('key')`, not `fieldProperties.PARAMETER
 
 ## Signal collection logic
 
-Triggered when enumerator taps `#btn-capture`. Four phases:
+Triggered when enumerator taps `#btn-capture`. Phases, in code order:
 
-### Phase 1 — Web API (always available)
+### Phase 1 — SIM operator and internet provider (in parallel)
+
+- SIM: Android Collect only (`document.documentElement.classList.contains('android-collect')`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`). `readSim()` resolves to the SIM fields or null.
+- ISP: **always** looked up from the public IP (`collectIspInfo`: ipinfo.io, then ipapi.co) → `isp_name`, `isp_asn`, `isp_country`, `isp_is_satellite` (ASN in `SATELLITE_ASNS`, holder names checked in RIPEstat). Never store the IP address.
+- If the SIM can't be read, `simFromIsp()` fills the `sim_*` fields from the ISP and `operator_source = 'ip'`; otherwise `'sim'`.
+
+### Phase 2 — Web API
 
 ```js
-var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-// conn.type, conn.effectiveType, conn.downlink, conn.rtt
+var conn = navigator.connection;
+// conn.type, conn.effectiveType, conn.downlink, conn.rtt, conn.saveData
 ```
 
-Feature-detect before reading — mark fields `"unavailable"` if `navigator.connection` is undefined.
+Feature-detect — fields are `"unavailable"` if `navigator.connection` is undefined (iOS, old WebViews). `watchNetwork()` listens for `change` events during the capture and sets `network_changed` if `conn.type` changes.
 
-### Phase 2 — Speed test (measured)
+### Phase 3 — Ping and speed test (measured), run `repeats` times
 
-Ping: warm-up request to `speed.cloudflare.com/cdn-cgi/trace` (opens the connection and gives `server_colo`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples. Metadata keeps `ping_samples` and `ping_method` (`resource`/`elapsed`) for diagnosis.
+Ping: warm-up request to `speed.cloudflare.com/cdn-cgi/trace` (opens the connection; `parseTrace()` keeps `colo`, `loc`, `ts` → `server_colo`, `trace_country`, `server_time`, `clock_offset_s`; ignores `ip`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples, `ping_loss_pct` = unanswered probes (`'unavailable'` if none answered). Metadata keeps `ping_samples`, `ping_method` (`resource`/`elapsed`), `ping_sent`, `ping_received`.
 
 **Read Server-Timing from the response header** (`r.headers.get` / `xhr.getResponseHeader('server-timing')`; Cloudflare CORS-exposes it), not from Resource Timing `serverTiming`. On iOS Safari the Resource Timing entry wasn't usable when the response finished, so 1.4.0 got no upload timing at all ("too little data") on an iPhone.
 
-Download (`/__down`) then upload (`/__up`), run **sequentially**, each as a series of chunks (100 kB, 1 MB, then 2.5 MB repeated) until `speed_bytes` / `upload_bytes` or `duration_ms` runs out. Once a rate is known, each chunk is sized to fit 70% of the time left. Each chunk gives at most one sample; speed = total sample bytes / total sample time. The 100 kB warm-up chunk is never used (slow start).
+Download (`/__down`) then upload (`/__up`), run **sequentially**, each as a series of chunks (100 kB, 1 MB, then 2.5 MB repeated) until `speed_bytes` / `upload_bytes` or `duration_ms` runs out, or early stop (`isStable()`: ≥ 2 s measured and last two sample rates within 10%; off with `early_stop='false'`). Once a rate is known, each chunk is sized to fit 70% of the time left. Each chunk gives at most one sample; speed = total sample bytes / total sample time (`summarise()`). The 100 kB warm-up chunk is never used (slow start). `<dir>_stop` records why a direction ended: `stable`, `cap`, `time`, `error`.
 
 - Download sample: progress-event deltas, first progress event → last byte. If the budget ends or the request fails first, the window runs to that moment (not the last progress event), so stalls count. Rejected if the window is under 50 ms (one progress interval): that is a buffer releasing data, not the network. Antivirus HTTPS scanning (e.g. Bitdefender on the dev machine) holds the whole response and releases it in a few ms, so **browser download speed cannot be measured on such a machine** — it reports `insufficient_data`. Use a Node harness or a real device to test download.
 - Upload sample: Server-Timing header `cfSpeedWorker` on `/__up` = the server's receive time for the body. Matched client transfer time within ~20 ms at 2/4/8 Mbps (`curl --limit-rate`). **Do not use upload progress events** — they count bytes put in the send buffer (a 4 MB body showed as sent in 150 ms while the server took ~1 s). An upload cut off by the budget gives no sample.
 - **Never estimate a sample** (e.g. total time minus ping RTT). If samples total under 150 ms → `insufficient_data`; if no data moved → `unavailable`.
 - Every chunk without a sample records a reason; the result carries the last one as `download_error` / `upload_error` in metadata (`none` on success) and the card shows it during capture, e.g. "too little data to measure (no server timing)". This is what makes a field screenshot diagnosable — keep it when changing failure paths.
 
-Skipped if `speed_test='false'`.
-
-### Phase 3 — Android intent (Android Collect only)
-
-Branch on `document.documentElement.classList.contains('android-collect')`. Attempt `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`) for SIM operator; if it fails, fall back to an IP lookup (ipinfo.io, then ipapi.co). `operator_source` records which (`sim` / `ip`). Signal bars/dBm are not collected — the survey asks for them separately.
+Speed test skipped if `speed_test='false'` (ping still runs). With `repeats` > 1 (max 3), answer values are medians (`medianField()`); metadata keeps each run in `ping_runs`, `download_runs`, `upload_runs` and the last run's bytes/ms/stop/error.
 
 ### Phase 4 — Assemble and store
 
@@ -142,22 +147,31 @@ setAnswer(JSON.stringify({
   timestamp, plugin_version, platform, operator_source,
   sim_country, sim_operator, sim_operator_id,
   connection_type, effective_type, downlink_mbps, rtt_ms,
-  ping_ms, jitter_ms, server_colo, download_mbps, upload_mbps
+  ping_ms, jitter_ms, server_colo, download_mbps, upload_mbps,
+  isp_name, isp_asn, isp_country, isp_is_satellite, ping_loss_pct,
+  server_time, clock_offset_s, network_changed, save_data, capture_count
 }));
-// setMetaData() carries the same plus download_bytes/_ms, upload_bytes/_ms
+// setMetaData(): ping diag + last run's speed details + trace_country,
+// webview_version, repeats, *_runs, then the answer fields (answer wins)
 ```
 
-On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and populate `#results-table` immediately (resume/read-only restore).
+Keep existing answer keys and their meaning — downstream forms extract them by name. Add new keys at the end. `capture_count` is read from the previous `getMetaData()` and reset by `clearAnswer()` (which clears metadata).
+
+On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and populate `#results-card` immediately (resume/read-only restore). Answers from older versions lack the new keys; the card shows "—" for them.
+
+Pure helpers are exposed on `window.__nci` only when `window.__NCI_TEST__` is set; `test/check.mjs` loads `script.js` in a Node `vm` and unit-tests them. Add an assert there when adding a helper.
 
 ## Plug-in parameters
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `speed_test` | `"true"` | Set `"false"` to skip fetch speed test |
-| `speed_bytes` | `"10000000"` | Max download bytes per capture (data cap) |
-| `upload_bytes` | `"5000000"` | Max upload bytes per capture (data cap) |
+| `speed_test` | `"true"` | Set `"false"` to skip download/upload (ping and ISP lookup still run) |
+| `speed_bytes` | `"10000000"` | Max download bytes per run (data cap) |
+| `upload_bytes` | `"5000000"` | Max upload bytes per run (data cap) |
 | `duration_ms` | `"8000"` | Max time per direction; partial transfer still yields a speed |
-| `timeout_ms` | `"15000"` | Per-request timeout for ping probes and carrier lookup |
+| `early_stop` | `"true"` | Stop a direction once results are stable (`isStable()`) |
+| `repeats` | `"1"` | Run the test 1–3 times; answer stores medians |
+| `timeout_ms` | `"15000"` | Per-request timeout for ping probes and ISP lookup |
 
 Usage in form `appearance` column:
 

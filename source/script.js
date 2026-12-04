@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.4.3';
+  var PLUGIN_VERSION = '1.5.0';
 
   // ── Safe accessors ─────────────────────────────────────────────────────────
 
@@ -22,7 +22,7 @@
   var versionEl = document.getElementById('plugin-version');
   if (versionEl) versionEl.textContent = 'v' + PLUGIN_VERSION;
 
-  var VAL_IDS = ['val-country', 'val-operator', 'val-opid',
+  var VAL_IDS = ['val-country', 'val-operator', 'val-opid', 'val-isp',
     'val-type', 'val-ping', 'val-jitter', 'val-download', 'val-upload'];
 
   // ── Status helpers ─────────────────────────────────────────────────────────
@@ -89,10 +89,18 @@
     return 'unknown';
   }
 
-  // Ping with the Cloudflare data centre it was measured to, e.g. "38 ms (LOS)"
-  function fmtPing(ms, colo) {
+  // Ping with the Cloudflare data centre it was measured to, and packet loss
+  // when any probe was lost, e.g. "38 ms (LOS), 10% lost"
+  function fmtPing(ms, colo, lossPct) {
     if (!ms || ms === 'unavailable') return 'unavailable';
-    return ms + ' ms' + (colo && colo !== 'unavailable' ? ' (' + colo + ')' : '');
+    return ms + ' ms' + (colo && colo !== 'unavailable' ? ' (' + colo + ')' : '') +
+      (parseFloat(lossPct) > 0 ? ', ' + lossPct + '% lost' : '');
+  }
+
+  // Internet provider seen by the speed test server, e.g. "Starlink (satellite)"
+  function fmtIsp(name, satellite) {
+    if (!name || name === 'unavailable') return 'unavailable';
+    return name + (satellite === 'true' ? ' (satellite)' : '');
   }
 
   // ── Populate card from a stored result object ──────────────────────────────
@@ -104,12 +112,13 @@
     showVal('val-country',  data.sim_country      || '—');
     showVal('val-operator', data.sim_operator     || '—');
     showVal('val-opid',     data.sim_operator_id  || '—');
+    showVal('val-isp',      data.isp_name ? fmtIsp(data.isp_name, data.isp_is_satellite) : '—');
 
     // Network type
     showVal('val-type', fmtType(data.connection_type, data.effective_type));
 
     // Latency
-    showVal('val-ping',   fmtPing(data.ping_ms, data.server_colo));
+    showVal('val-ping',   fmtPing(data.ping_ms, data.server_colo, data.ping_loss_pct));
     showVal('val-jitter', data.jitter_ms && data.jitter_ms !== 'unavailable' ? data.jitter_ms + ' ms' : 'unavailable');
 
     // Speed
@@ -119,12 +128,30 @@
     resultsCard.style.display = 'block';
   }
 
-  // ── Phase 1: Carrier info ─────────────────────────────────────────────────
-  // Android: try the IPA Network Info companion APK first (real MCC/MNC via
-  // TelephonyManager). Falls back to IP lookup if the APK is not installed.
-  // Web/iOS: IP lookup only.
+  // ── Phase 1: SIM operator and internet provider ───────────────────────────
+  // SIM: on Android, the IPA Network Info companion app reads the SIM's
+  // operator via TelephonyManager. Not available on iOS/web or without the app.
+  //
+  // Internet provider (ISP): always looked up from the public IP address, so
+  // a test that runs over facility Wi-Fi or satellite broadband records the
+  // network the data really went through, which may differ from the SIM.
+  // When the SIM can't be read, the ISP also fills the SIM fields
+  // (operator_source = 'ip'), as before.
 
   var COMPANION_INTENT = 'com.ipa.networkinfo.GET_SIM_INFO';
+
+  // Network numbers (ASNs) of satellite internet providers. Holder names
+  // checked in RIPEstat (stat.ripe.net) on 2026-12-04.
+  var SATELLITE_ASNS = {
+    AS14593: 'Starlink (SpaceX)',
+    AS7155: 'Viasat', AS7058: 'Viasat', AS7168: 'Viasat', AS16491: 'Viasat', AS40305: 'Viasat',
+    AS6621: 'HughesNet',
+    AS800: 'OneWeb',
+    AS39356: 'Avanti', AS328306: 'Avanti South Africa',
+    AS206283: 'Yahsat', AS208428: 'Yahsat',
+    AS15829: 'Eutelsat', AS29137: 'Eutelsat', AS34444: 'Eutelsat',
+    AS22351: 'Intelsat',
+  };
 
   var IP_LOOKUP_ENDPOINTS = [
     {
@@ -132,11 +159,10 @@
       parse: function (d) {
         // org: "AS20294 MTN Nigeria Communications Limited"
         var org = d.org || '';
-        var asn = (org.match(/^(AS\d+)/) || [])[1] || '';
         return {
-          sim_country:     d.country    || 'unavailable',
-          sim_operator:    org.replace(/^AS\d+\s+/, '').trim() || 'unavailable',
-          sim_operator_id: asn          || 'unavailable',
+          isp_country: d.country || '',
+          isp_name:    org.replace(/^AS\d+\s+/, '').trim(),
+          isp_asn:     (org.match(/^(AS\d+)/) || [])[1] || '',
         };
       },
     },
@@ -144,22 +170,27 @@
       url: 'https://ipapi.co/json/',
       parse: function (d) {
         // org: "MTN Nigeria Communications Limited" (no ASN prefix)
-        return {
-          sim_country:     d.country_name || d.country_code || 'unavailable',
-          sim_operator:    d.org          || 'unavailable',
-          sim_operator_id: d.asn          || 'unavailable',
-        };
+        return { isp_country: d.country_code || '', isp_name: d.org || '', isp_asn: d.asn || '' };
       },
     },
   ];
 
-  function collectSimInfoIp(timeoutMs) {
+  // Fills in the satellite flag and 'unavailable' for missing values.
+  function finishIsp(r) {
+    r.isp_is_satellite = r.isp_asn ? String(!!SATELLITE_ASNS[r.isp_asn.toUpperCase()]) : 'unavailable';
+    ['isp_country', 'isp_name', 'isp_asn'].forEach(function (k) { r[k] = r[k] || 'unavailable'; });
+    return r;
+  }
+
+  // Resolves to { isp_country, isp_name, isp_asn, isp_is_satellite }; every
+  // value is 'unavailable' if no lookup service answered. The IP address
+  // itself is never stored.
+  function collectIspInfo(timeoutMs) {
     var perEndpointMs = Math.min(timeoutMs, 8000);
-    var unavailable = { sim_country: 'unavailable', sim_operator: 'unavailable', sim_operator_id: 'unavailable', operator_source: 'unavailable' };
 
     function tryEndpoint(i) {
-      if (i >= IP_LOOKUP_ENDPOINTS.length) return Promise.resolve(unavailable);
-      var ep   = IP_LOOKUP_ENDPOINTS[i];
+      if (i >= IP_LOOKUP_ENDPOINTS.length) return Promise.resolve(finishIsp({}));
+      var ep    = IP_LOOKUP_ENDPOINTS[i];
       var ctrl  = new AbortController();
       var timer = setTimeout(function () { ctrl.abort(); }, perEndpointMs);
 
@@ -170,13 +201,8 @@
         })
         .then(function (data) {
           clearTimeout(timer);
-          var result = ep.parse(data);
-          if (result.sim_operator === 'unavailable' && result.sim_country === 'unavailable') {
-            return tryEndpoint(i + 1);
-          }
-          // From the public IP: this is the ISP, which may differ from the SIM
-          result.operator_source = 'ip';
-          return result;
+          var r = ep.parse(data);
+          return (r.isp_name || r.isp_country) ? finishIsp(r) : tryEndpoint(i + 1);
         })
         .catch(function () {
           clearTimeout(timer);
@@ -187,11 +213,10 @@
     return tryEndpoint(0);
   }
 
-  function collectSimInfo(timeoutMs) {
+  // Resolves to the SIM fields from the companion app, or null.
+  function readSim() {
     var isAndroid = document.documentElement.classList.contains('android-collect');
-    if (!isAndroid || typeof launchIntent !== 'function') {
-      return collectSimInfoIp(timeoutMs);
-    }
+    if (!isAndroid || typeof launchIntent !== 'function') return Promise.resolve(null);
 
     return new Promise(function (resolve) {
       try {
@@ -204,14 +229,25 @@
               operator_source: 'sim',
             });
           } else {
-            collectSimInfoIp(timeoutMs).then(resolve);
+            resolve(null);
           }
         });
       } catch (e) {
         console.warn('[network-cell-info] companion intent unavailable:', e);
-        collectSimInfoIp(timeoutMs).then(resolve);
+        resolve(null);
       }
     });
+  }
+
+  // SIM fields filled from the ISP lookup when the SIM can't be read
+  function simFromIsp(isp) {
+    var ok = isp.isp_name !== 'unavailable' || isp.isp_country !== 'unavailable';
+    return {
+      sim_country:     isp.isp_country,
+      sim_operator:    isp.isp_name,
+      sim_operator_id: isp.isp_asn,
+      operator_source: ok ? 'ip' : 'unavailable',
+    };
   }
 
   // ── Phase 2: Web Network Info API ─────────────────────────────────────────
@@ -219,13 +255,14 @@
   function collectWebApi() {
     var conn = navigator.connection;
     if (!conn) {
-      return { connection_type: 'unavailable', effective_type: 'unavailable', downlink_mbps: 'unavailable', rtt_ms: 'unavailable' };
+      return { connection_type: 'unavailable', effective_type: 'unavailable', downlink_mbps: 'unavailable', rtt_ms: 'unavailable', save_data: 'unavailable' };
     }
     return {
       connection_type: conn.type            || 'unknown',
       effective_type:  conn.effectiveType   || 'unknown',
       downlink_mbps:   conn.downlink != null ? String(conn.downlink) : 'unavailable',
       rtt_ms:          conn.rtt      != null ? String(conn.rtt)      : 'unavailable',
+      save_data:       conn.saveData != null ? String(conn.saveData) : 'unavailable',
     };
   }
 
@@ -291,17 +328,32 @@
     };
   }
 
-  function openConnectionGetColo(timeoutMs) {
+  // Reads the trace response ("key=value" lines). Only colo (data centre),
+  // loc (country of the client IP) and ts (server time, Unix seconds) are
+  // kept; the client IP it also contains is ignored.
+  function parseTrace(txt, receivedAtMs) {
+    var get = function (k) {
+      var m = String(txt || '').match(new RegExp('^' + k + '=(.+)$', 'm'));
+      return m ? m[1].trim() : '';
+    };
+    var ts = parseFloat(get('ts'));
+    var ok = !isNaN(ts) && ts > 0;
+    return {
+      server_colo:    get('colo') || 'unavailable',
+      trace_country:  get('loc')  || 'unavailable',
+      server_time:    ok ? new Date(ts * 1000).toISOString() : 'unavailable',
+      // Device clock minus server clock, in seconds (positive = device ahead)
+      clock_offset_s: ok ? String(Math.round(receivedAtMs / 1000 - ts)) : 'unavailable',
+    };
+  }
+
+  function openConnectionGetTrace(timeoutMs) {
     var ctrl  = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
     return fetch(TRACE_URL, { cache: 'no-store', signal: ctrl.signal })
       .then(function (r) { return r.text(); })
-      .then(function (txt) {
-        clearTimeout(timer);
-        var m = txt.match(/^colo=(\w+)$/m);
-        return m ? m[1] : 'unavailable';
-      })
-      .catch(function () { clearTimeout(timer); return 'unavailable'; });
+      .then(function (txt) { clearTimeout(timer); return parseTrace(txt, Date.now()); })
+      .catch(function () { clearTimeout(timer); return parseTrace('', 0); });
   }
 
   var probeSeq = 0;
@@ -329,33 +381,38 @@
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
 
+  // Packet loss in percent, or 'unavailable' if no probe got an answer
+  // (offline or blocked: loss can't be told apart from no connection).
+  function lossPct(sent, received) {
+    return received > 0 ? String(Math.round((sent - received) / sent * 100)) : 'unavailable';
+  }
+
+  // Resolves to { ping_ms, jitter_ms, ping_loss_pct, trace, diag }.
   function runPingJitter(timeoutMs) {
     var samples = [];
     var methods = {};
     var i = 0;
-    var colo = 'unavailable';
+    var trace;
 
     function next() {
       if (i >= PING_PROBES) {
         // Individual probes and how they were timed, kept in metadata so an
         // unusual jitter value can be traced to its cause
         var diag = {
-          ping_samples: samples.map(function (v) { return Math.round(v); }).join(' ') || 'unavailable',
-          ping_method:  Object.keys(methods).join(' ') || 'unavailable',
+          ping_samples:  samples.map(function (v) { return Math.round(v); }).join(' ') || 'unavailable',
+          ping_method:   Object.keys(methods).join(' ') || 'unavailable',
+          ping_sent:     String(PING_PROBES),
+          ping_received: String(samples.length),
         };
-        if (samples.length === 0) {
-          return Promise.resolve({ ping_ms: 'unavailable', jitter_ms: 'unavailable', server_colo: colo, diag: diag });
+        var out = { ping_ms: 'unavailable', jitter_ms: 'unavailable', ping_loss_pct: lossPct(PING_PROBES, samples.length), trace: trace, diag: diag };
+        if (samples.length > 0) {
+          var jitter = 0;
+          for (var k = 1; k < samples.length; k++) jitter += Math.abs(samples[k] - samples[k - 1]);
+          if (samples.length > 1) jitter /= (samples.length - 1);
+          out.ping_ms   = String(Math.round(median(samples)));
+          out.jitter_ms = String(Math.round(jitter));
         }
-        var jitter = 0;
-        for (var k = 1; k < samples.length; k++) jitter += Math.abs(samples[k] - samples[k - 1]);
-        if (samples.length > 1) jitter /= (samples.length - 1);
-        var med = median(samples);
-        return Promise.resolve({
-          ping_ms:     String(Math.round(med)),
-          jitter_ms:   String(Math.round(jitter)),
-          server_colo: colo,
-          diag:        diag,
-        });
+        return Promise.resolve(out);
       }
       i++;
       return probePingOnce(timeoutMs).then(function (r) {
@@ -364,7 +421,7 @@
       });
     }
 
-    return openConnectionGetColo(timeoutMs).then(function (c) { colo = c; return next(); });
+    return openConnectionGetTrace(timeoutMs).then(function (t) { trace = t; return next(); });
   }
 
   // ── Phase 4/5: Throughput (download / upload) ─────────────────────────────
@@ -402,6 +459,18 @@
   var MIN_SAMPLE_MS = 50;    // one XHR progress interval
   var MIN_TOTAL_MS  = 150;   // three progress intervals
   var FIT_FRACTION = 0.7;   // size the next chunk to use 70% of the time left
+  var STABLE_MS     = 2000;  // early stop: at least this much measured time...
+  var STABLE_DIFF   = 0.10;  // ...and the last two sample rates within 10%
+
+  // True when a direction's speed has settled: enough measured time, and the
+  // last two samples agree. Used to stop early and save data on fast links.
+  function isStable(samples) {
+    var n = samples.length, total = 0;
+    samples.forEach(function (s) { total += s.ms; });
+    if (n < 2 || total < STABLE_MS) return false;
+    var a = samples[n - 1].bytes / samples[n - 1].ms, b = samples[n - 2].bytes / samples[n - 2].ms;
+    return Math.abs(a - b) / b < STABLE_DIFF;
+  }
 
   // Resolves to { sample: {bytes, ms} | null, completed, progressed, stop,
   // reason }.
@@ -531,7 +600,7 @@
     };
   }
 
-  function runThroughput(isUpload, capBytes, durationMs) {
+  function runThroughput(isUpload, capBytes, durationMs, earlyStop) {
     var prefix     = isUpload ? 'upload' : 'download';
     var deadline   = performance.now() + durationMs;
     var samples    = [];   // excludes the warm-up chunk
@@ -541,9 +610,12 @@
     var lastReason = null;
     var i          = 0;
 
-    function done() {
+    // stop: why the direction ended: 'stable' (early stop), 'cap' (byte cap
+    // reached), 'time' (duration_ms used up) or 'error'
+    function done(stop) {
       var r = summarise(samples, progressed, lastReason), out = {};
-      ['mbps', 'bytes', 'ms', 'error'].forEach(function (k) { out[prefix + '_' + k] = r[k]; });
+      r.stop = stop;
+      ['mbps', 'bytes', 'ms', 'error', 'stop'].forEach(function (k) { out[prefix + '_' + k] = r[k]; });
       return out;
     }
 
@@ -553,7 +625,9 @@
       if (lastRate !== null) {
         size = Math.min(size, Math.floor(lastRate * remainingMs * FIT_FRACTION));
       }
-      if (remainingMs <= 0 || size < MIN_CHUNK) return Promise.resolve(done());
+      if (remainingMs <= 0 || size < MIN_CHUNK) {
+        return Promise.resolve(done(capBytes - requested < MIN_CHUNK ? 'cap' : 'time'));
+      }
       var isWarmUp = (i === 0);
       i++;
       requested += size;
@@ -564,7 +638,8 @@
           lastRate = c.sample.bytes / c.sample.ms;
           if (!isWarmUp) samples.push(c.sample);
         }
-        if (!c.completed || c.stop) return done();   // out of time, error, or no timing
+        if (!c.completed || c.stop) return done(c.reason === 'timed_out' ? 'time' : 'error');
+        if (earlyStop && isStable(samples)) return done('stable');
         return next();
       });
     }
@@ -574,12 +649,59 @@
 
   // ── Capture orchestration ─────────────────────────────────────────────────
 
+  // Median of the numeric values, formatted with `digits` decimals. If no
+  // value is numeric (e.g. all 'unavailable'), returns the last value.
+  function medianField(values, digits) {
+    var nums = values.map(parseFloat).filter(function (v) { return !isNaN(v); });
+    if (!nums.length) return values[values.length - 1];
+    return median(nums).toFixed(digits);
+  }
+
+  // Browser engine version, to explain missing fields, e.g. "Chrome 120.0.6099.230"
+  function webviewVersion(ua) {
+    var m = /Chrome\/([\d.]+)/.exec(ua) || /Version\/([\d.]+).*Safari/.exec(ua);
+    if (!m) return 'unavailable';
+    return (m[0].indexOf('Chrome') === 0 ? 'Chrome ' : 'Safari ') + m[1];
+  }
+
+  // Number of captures since the field was last cleared, from the previous
+  // metadata (kept across save and resume).
+  function nextCaptureCount() {
+    try { return (parseInt(JSON.parse(getMetaData() || '{}').capture_count, 10) || 0) + 1; } catch (e) { return 1; }
+  }
+
+  // Watches for a change of connection type (e.g. Wi-Fi to cellular) during
+  // the capture. stop() returns 'true', 'false' or 'unavailable'.
+  function watchNetwork() {
+    var conn = navigator.connection;
+    if (!conn || !conn.type || !conn.addEventListener) return { stop: function () { return 'unavailable'; } };
+    var start = conn.type, changed = false;
+    var onChange = function () { if (conn.type !== start) changed = true; };
+    conn.addEventListener('change', onChange);
+    return {
+      stop: function () {
+        conn.removeEventListener('change', onChange);
+        return String(changed || conn.type !== start);
+      },
+    };
+  }
+
+  var SKIPPED = {
+    download_mbps: 'skipped', download_bytes: 'skipped', download_ms: 'skipped', download_error: 'none', download_stop: 'skipped',
+    upload_mbps:   'skipped', upload_bytes:   'skipped', upload_ms:   'skipped', upload_error:   'none', upload_stop:   'skipped',
+  };
+
   function capture() {
     var doSpeed     = param('speed_test',    'true')   !== 'false';
+    var earlyStop   = param('early_stop',    'true')   !== 'false';
     var speedBytes  = parseInt(param('speed_bytes',  '10000000'), 10);
     var uploadBytes = parseInt(param('upload_bytes', '5000000'),  10);
     var timeoutMs   = parseInt(param('timeout_ms',   '15000'),    10);
     var durationMs  = parseInt(param('duration_ms',  '8000'),     10);
+    var repeats     = Math.min(Math.max(parseInt(param('repeats', '1'), 10) || 1, 1), 3);
+    var captureCount = nextCaptureCount();
+    var network     = watchNetwork();
+    var runs        = [];
 
     try { performance.clearResourceTimings(); } catch (e) {}
 
@@ -588,75 +710,113 @@
     VAL_IDS.forEach(markLoading);
     if (resultsCard) resultsCard.style.display = 'block';
 
-    collectSimInfo(timeoutMs)
-      .then(function (simInfo) {
+    function label(what, k) {
+      return 'Measuring ' + what + (repeats > 1 ? ' (run ' + k + ' of ' + repeats + ')' : '') + '…';
+    }
+
+    // One run: ping, then download, then upload (sequential, so they don't
+    // compete for the link)
+    function runOnce(k) {
+      setStatus(label('ping', k), 'working');
+      return runPingJitter(timeoutMs).then(function (ping) {
+        showVal('val-ping',   fmtPing(ping.ping_ms, ping.trace.server_colo, ping.ping_loss_pct));
+        showVal('val-jitter', ping.jitter_ms !== 'unavailable' ? ping.jitter_ms + ' ms' : 'unavailable');
+        if (!doSpeed) return { ping: ping, speed: SKIPPED };
+        setStatus(label('download', k), 'working');
+        return runThroughput(false, speedBytes, durationMs, earlyStop).then(function (dl) {
+          showVal('val-download', fmtMbps(dl.download_mbps, dl.download_error));
+          setStatus(label('upload', k), 'working');
+          return runThroughput(true, uploadBytes, durationMs, earlyStop).then(function (ul) {
+            showVal('val-upload', fmtMbps(ul.upload_mbps, ul.upload_error));
+            return { ping: ping, speed: Object.assign({}, dl, ul) };
+          });
+        });
+      });
+    }
+
+    function runAll(k) {
+      return runOnce(k).then(function (r) {
+        runs.push(r);
+        return k < repeats ? runAll(k + 1) : runs;
+      });
+    }
+
+    Promise.all([readSim(), collectIspInfo(timeoutMs)])
+      .then(function (both) {
+        var isp     = both[1];
+        var simInfo = both[0] || simFromIsp(isp);
         showVal('val-country',  simInfo.sim_country);
         showVal('val-operator', simInfo.sim_operator);
         showVal('val-opid',     simInfo.sim_operator_id);
+        showVal('val-isp',      fmtIsp(isp.isp_name, isp.isp_is_satellite));
 
         var webInfo = collectWebApi();
         showVal('val-type', fmtType(webInfo.connection_type, webInfo.effective_type));
 
-        setStatus('Measuring ping…', 'working');
-        return runPingJitter(timeoutMs).then(function (pingResult) {
-          showVal('val-ping',   fmtPing(pingResult.ping_ms, pingResult.server_colo));
-          showVal('val-jitter', pingResult.jitter_ms !== 'unavailable' ? pingResult.jitter_ms + ' ms' : 'unavailable');
-
-          if (!doSpeed) {
-            return [simInfo, webInfo, pingResult,
-              { download_mbps: 'skipped', download_bytes: 'skipped', download_ms: 'skipped', download_error: 'none' },
-              { upload_mbps:   'skipped', upload_bytes:   'skipped', upload_ms:   'skipped', upload_error:   'none' }];
-          }
-          // Run sequentially so download and upload don't compete for the link
-          setStatus('Measuring download…', 'working');
-          return runThroughput(false, speedBytes, durationMs).then(function (dl) {
-            showVal('val-download', fmtMbps(dl.download_mbps, dl.download_error));
-            setStatus('Measuring upload…', 'working');
-            return runThroughput(true, uploadBytes, durationMs).then(function (ul) {
-              return [simInfo, webInfo, pingResult, dl, ul];
-            });
-          });
-        });
+        return runAll(1).then(function () { return [simInfo, isp, webInfo]; });
       })
       .then(function (parts) {
-        var simInfo    = parts[0];
-        var webInfo    = parts[1];
-        var pingResult = parts[2];
-        var dlResult   = parts[3];
-        var ulResult   = parts[4];
+        var simInfo = parts[0], isp = parts[1], webInfo = parts[2];
+        var first = runs[0], last = runs[runs.length - 1];
+        var col = function (f) { return runs.map(f); };
+        var pingMs = medianField(col(function (r) { return r.ping.ping_ms; }), 0);
+        var lossP  = medianField(col(function (r) { return r.ping.ping_loss_pct; }), 0);
+        var dlMbps = medianField(col(function (r) { return r.speed.download_mbps; }), 2);
+        var ulMbps = medianField(col(function (r) { return r.speed.upload_mbps; }), 2);
 
-        showVal('val-download', fmtMbps(dlResult.download_mbps, dlResult.download_error));
-        showVal('val-upload',   fmtMbps(ulResult.upload_mbps,   ulResult.upload_error));
+        showVal('val-ping',     fmtPing(pingMs, first.ping.trace.server_colo, lossP));
+        showVal('val-download', fmtMbps(dlMbps, last.speed.download_error));
+        showVal('val-upload',   fmtMbps(ulMbps, last.speed.upload_error));
 
         var result = {
-          timestamp:       new Date().toISOString(),
-          plugin_version:  PLUGIN_VERSION,
-          platform:        detectPlatform(),
-          operator_source: simInfo.operator_source,
-          sim_country:     simInfo.sim_country,
-          sim_operator:    simInfo.sim_operator,
-          sim_operator_id: simInfo.sim_operator_id,
-          connection_type: webInfo.connection_type,
-          effective_type:  webInfo.effective_type,
-          downlink_mbps:   webInfo.downlink_mbps,
-          rtt_ms:          webInfo.rtt_ms,
-          ping_ms:         pingResult.ping_ms,
-          jitter_ms:       pingResult.jitter_ms,
-          server_colo:     pingResult.server_colo,
-          download_mbps:   dlResult.download_mbps,
-          upload_mbps:     ulResult.upload_mbps,
+          timestamp:        new Date().toISOString(),
+          plugin_version:   PLUGIN_VERSION,
+          platform:         detectPlatform(),
+          operator_source:  simInfo.operator_source,
+          sim_country:      simInfo.sim_country,
+          sim_operator:     simInfo.sim_operator,
+          sim_operator_id:  simInfo.sim_operator_id,
+          connection_type:  webInfo.connection_type,
+          effective_type:   webInfo.effective_type,
+          downlink_mbps:    webInfo.downlink_mbps,
+          rtt_ms:           webInfo.rtt_ms,
+          ping_ms:          pingMs,
+          jitter_ms:        medianField(col(function (r) { return r.ping.jitter_ms; }), 0),
+          server_colo:      first.ping.trace.server_colo,
+          download_mbps:    dlMbps,
+          upload_mbps:      ulMbps,
+          isp_name:         isp.isp_name,
+          isp_asn:          isp.isp_asn,
+          isp_country:      isp.isp_country,
+          isp_is_satellite: isp.isp_is_satellite,
+          ping_loss_pct:    lossP,
+          server_time:      first.ping.trace.server_time,
+          clock_offset_s:   first.ping.trace.clock_offset_s,
+          network_changed:  network.stop(),
+          save_data:        webInfo.save_data,
+          capture_count:    String(captureCount),
         };
 
         setAnswer(JSON.stringify(result));
 
-        // Metadata also carries how each value was measured: ping probes,
-        // and the bytes, time and failure reason behind each speed.
-        setMetaData(JSON.stringify(Object.assign({}, result, pingResult.diag, dlResult, ulResult)));
+        // Metadata also carries how each value was measured: the ping probes,
+        // the bytes, time, stop and failure reason behind each speed (last
+        // run), and every run's values when repeats > 1. Answer fields last,
+        // so medians win over the last run's values.
+        setMetaData(JSON.stringify(Object.assign({}, last.ping.diag, last.speed, {
+          trace_country:   first.ping.trace.trace_country,
+          webview_version: webviewVersion(navigator.userAgent || ''),
+          repeats:         String(repeats),
+          ping_runs:       col(function (r) { return r.ping.ping_ms; }).join(' '),
+          download_runs:   col(function (r) { return r.speed.download_mbps; }).join(' '),
+          upload_runs:     col(function (r) { return r.speed.upload_mbps; }).join(' '),
+        }, result)));
 
         setStatus('Measured at ' + new Date().toLocaleTimeString(), 'success');
         setLoading(false);
       })
       .catch(function (err) {
+        network.stop();
         setStatus('Error: ' + (err.message || err), 'error');
         setLoading(false);
       });
@@ -701,7 +861,11 @@
 
   // Pure helpers, exposed only when a test runner sets __NCI_TEST__
   if (window.__NCI_TEST__) {
-    window.__nci = { parseServerTiming: parseServerTiming, serverMs: serverMs, median: median, summarise: summarise };
+    window.__nci = {
+      parseServerTiming: parseServerTiming, serverMs: serverMs, median: median, summarise: summarise,
+      parseTrace: parseTrace, lossPct: lossPct, isStable: isStable, medianField: medianField,
+      finishIsp: finishIsp, simFromIsp: simFromIsp, webviewVersion: webviewVersion,
+    };
   }
 
 }());

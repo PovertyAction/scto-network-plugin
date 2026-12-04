@@ -15,7 +15,7 @@ assert.equal(m[1], manifest.version, 'PLUGIN_VERSION must equal manifest.json ve
 
 // 2. DOM ids script.js depends on
 const template = src('template.html');
-for (const id of ['btn-capture', 'status-msg', 'results-card', 'plugin-version']) {
+for (const id of ['btn-capture', 'status-msg', 'results-card', 'plugin-version', 'val-isp']) {
   assert.ok(template.includes(`id="${id}"`), `template.html is missing id="${id}"`);
 }
 
@@ -62,5 +62,47 @@ assert.equal(short.error, 'too_short');
 const none = t.summarise([], false, 'network_error');
 assert.equal(none.mbps, 'unavailable');
 assert.equal(none.error, 'network_error');
+
+// parseTrace: keeps colo, loc, ts; never the IP; device clock offset
+const tr = t.parseTrace('fl=1\nh=speed.cloudflare.com\nip=203.0.113.9\nts=1764878400.123\ncolo=LOS\nloc=NG\n', 1764878405000);
+assert.equal(tr.server_colo, 'LOS');
+assert.equal(tr.trace_country, 'NG');
+assert.equal(tr.server_time, '2025-12-04T20:00:00.123Z');
+assert.equal(tr.clock_offset_s, '5');
+assert.ok(!JSON.stringify(tr).includes('203.0.113.9'), 'trace IP must not be kept');
+const noTrace = t.parseTrace('', 0);
+assert.equal(noTrace.server_colo, 'unavailable');
+assert.equal(noTrace.server_time, 'unavailable');
+
+// lossPct
+assert.equal(t.lossPct(10, 10), '0');
+assert.equal(t.lossPct(10, 7), '30');
+assert.equal(t.lossPct(10, 0), 'unavailable');
+
+// isStable: needs >= 2 s measured and last two rates within 10%
+assert.equal(t.isStable([{ bytes: 1e6, ms: 1000 }, { bytes: 1.05e6, ms: 1000 }]), true);
+assert.equal(t.isStable([{ bytes: 1e6, ms: 1000 }, { bytes: 1.5e6, ms: 1000 }]), false);
+assert.equal(t.isStable([{ bytes: 1e6, ms: 900 }, { bytes: 1e6, ms: 900 }]), false);
+assert.equal(t.isStable([{ bytes: 1e6, ms: 3000 }]), false);
+
+// medianField: median of numbers; status string when none are numeric
+assert.equal(t.medianField(['10.00', '30.00', '20.00'], 2), '20.00');
+assert.equal(t.medianField(['40', 'unavailable', '60'], 0), '50');
+assert.equal(t.medianField(['insufficient_data', 'unavailable'], 2), 'unavailable');
+
+// ISP: satellite flag from ASN, unavailable when missing; SIM fallback
+const sat = t.finishIsp({ isp_country: 'NG', isp_name: 'Space Exploration Technologies Corporation', isp_asn: 'AS14593' });
+assert.equal(sat.isp_is_satellite, 'true');
+assert.equal(t.finishIsp({ isp_country: 'NG', isp_name: 'MTN Nigeria', isp_asn: 'AS29465' }).isp_is_satellite, 'false');
+const noIsp = t.finishIsp({});
+assert.deepEqual([noIsp.isp_name, noIsp.isp_asn, noIsp.isp_is_satellite], ['unavailable', 'unavailable', 'unavailable']);
+assert.equal(t.simFromIsp(sat).operator_source, 'ip');
+assert.equal(t.simFromIsp(sat).sim_operator_id, 'AS14593');
+assert.equal(t.simFromIsp(noIsp).operator_source, 'unavailable');
+
+// webviewVersion
+assert.equal(t.webviewVersion('Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Version/4.0 Chrome/120.0.6099.230 Mobile Safari/537.36'), 'Chrome 120.0.6099.230');
+assert.equal(t.webviewVersion('Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Version/17.4 Mobile/15E148 Safari/604.1'), 'Safari 17.4');
+assert.equal(t.webviewVersion(''), 'unavailable');
 
 console.log('OK: test/check.mjs');

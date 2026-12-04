@@ -1,51 +1,78 @@
 # network-cell-info — SurveyCTO Field Plug-in
 
-A SurveyCTO field plug-in that captures cellular and Wi-Fi signal metrics inside
-SurveyCTO Collect on Android — no external app required. Designed for IPA
-Nigeria's MNCNH project to measure network quality at health facilities during
-data collection. Signal data is stored as a JSON string and extracted by
-downstream `calculate` fields.
+A SurveyCTO field plug-in that measures the internet connection a device is
+using, from inside a form. One tap records the operator and internet
+provider, connection type, ping, jitter, packet loss, and download and upload
+speed. The result is stored as a JSON string in a `text` field, and
+`calculate` fields extract individual values.
+
+It runs in SurveyCTO Collect for Android and iOS and in web forms. On Android,
+the optional companion app adds the SIM operator.
+
+Originally built by Innovations for Poverty Action (IPA) to measure network
+quality at health facilities during data collection in Nigeria.
 
 ---
 
 ## Data collected
 
+Every value is text. A value the device or network can't provide is
+`"unavailable"`, never empty.
+
 | Field | Description | Platform availability |
 | --- | --- | --- |
-| `timestamp` | ISO 8601 capture time | All |
+| `timestamp` | ISO 8601 capture time (device clock) | All |
 | `plugin_version` | Plug-in version that took the measurement. Results from before 1.4.0 used a different method and are not directly comparable | All |
 | `platform` | `android`, `ios`, `web` or `unknown` | All |
-| `operator_source` | Where the operator fields came from: `sim` (IPA Network Info companion app) or `ip` (public IP lookup, i.e. the ISP, which may differ from the SIM) | All |
-| `sim_country` | Country | All (requires internet if `ip`) |
-| `sim_operator` | Operator or ISP name | All (requires internet if `ip`) |
-| `sim_operator_id` | MCC+MNC if `sim`, ASN (e.g. `AS29465`) if `ip` | All (requires internet if `ip`) |
+| `operator_source` | Where the `sim_*` fields came from: `sim` (companion app) or `ip` (the internet provider, when the SIM can't be read) | All |
+| `sim_country` | SIM country (`sim`) or provider country code (`ip`) | All |
+| `sim_operator` | SIM operator or internet provider name | All |
+| `sim_operator_id` | MCC+MNC if `sim`, network number (ASN, e.g. `AS29465`) if `ip` | All |
+| `isp_name` | Internet provider the test ran through, from the public IP address. Can differ from the SIM, e.g. on facility Wi-Fi | All (requires internet) |
+| `isp_asn` | Provider network number, e.g. `AS29465` | All (requires internet) |
+| `isp_country` | Provider country code, e.g. `NG` | All (requires internet) |
+| `isp_is_satellite` | `true` if the provider is a known satellite internet provider (Starlink, Viasat, HughesNet, OneWeb, Avanti, Yahsat, Eutelsat, Intelsat) | All (requires internet) |
 | `connection_type` | Network type (`wifi`, `cellular`, etc.) | Android with Network Information API |
-| `effective_type` | Effective network generation (`4g`, `3g`, `2g`, `slow-2g`) | Android with Network Information API |
+| `effective_type` | Speed class estimated by the browser (`4g`, `3g`, `2g`, `slow-2g`); not the radio technology | Android with Network Information API |
 | `downlink_mbps` | OS estimate of downlink bandwidth in Mbps | Android with Network Information API |
 | `rtt_ms` | OS estimate of round-trip time in milliseconds | Android with Network Information API |
+| `save_data` | `true` if the user turned on data saver | Android with Network Information API |
+| `network_changed` | `true` if the connection type changed during the capture (e.g. Wi-Fi to cellular); treat such results with care | Android with Network Information API |
 | `ping_ms` | Measured network latency to the test server (median of 10 probes, server processing time excluded) | All (requires internet) |
 | `jitter_ms` | Mean absolute difference between consecutive ping probes | All (requires internet) |
+| `ping_loss_pct` | Percent of the 10 ping probes that got no answer | All (requires internet) |
 | `server_colo` | Cloudflare data centre the test ran against (e.g. `LOS` = Lagos). Read `ping_ms` against this | All (requires internet) |
+| `server_time` | Time reported by the test server, independent of the device clock | All (requires internet) |
+| `clock_offset_s` | Device clock minus server clock, in seconds. Large values mean the device clock (and `timestamp`) is wrong | All (requires internet) |
 | `download_mbps` | Measured sustained download speed in Mbps | All (requires internet) |
 | `upload_mbps` | Measured sustained upload speed in Mbps | All (requires internet) |
+| `capture_count` | How many times this field has been measured since it was last cleared | All |
 
-The plug-in metadata (`plug-in-metadata()`) carries the same values plus
-`download_bytes`, `download_ms`, `upload_bytes` and `upload_ms`: the data and
-time each speed was computed from. Use them to flag very short tests. It also
-carries `ping_samples` (each probe in ms, space-separated) and `ping_method`
-(`resource` or `elapsed`, how the probes were timed), to trace an unusual
-jitter value to its cause.
+With `repeats` above 1, `ping_ms`, `jitter_ms`, `ping_loss_pct`,
+`download_mbps` and `upload_mbps` are the median of the runs.
 
-`download_error` and `upload_error` (metadata only) say why a speed is missing:
-`none` when it was measured, otherwise one of `network_error` (request failed,
+### Metadata
+
+The plug-in metadata (`plug-in-metadata()`) carries every value above, plus
+details for checking test quality:
+
+| Field | Description |
+| --- | --- |
+| `download_bytes`, `download_ms`, `upload_bytes`, `upload_ms` | Data and time each speed was computed from (last run). Use them to flag very short tests |
+| `download_stop`, `upload_stop` | Why each direction ended: `stable` (results settled, stopped early), `cap` (byte cap reached), `time` (`duration_ms` used up), `error` or `skipped` |
+| `download_error`, `upload_error` | Why a speed is missing (see below), `none` when measured |
+| `ping_samples`, `ping_method` | Each ping probe in ms, and how probes were timed (`resource` or `elapsed`) |
+| `ping_sent`, `ping_received` | Ping probes sent and answered |
+| `trace_country` | Country of the device's public IP address, as seen by Cloudflare |
+| `repeats`, `ping_runs`, `download_runs`, `upload_runs` | Number of runs, and each run's value (space-separated) |
+| `webview_version` | Browser engine version, e.g. `Chrome 120.0.6099.230`, to explain missing fields |
+
+`download_error` and `upload_error` are one of `network_error` (request failed,
 e.g. blocked or offline), `http_<status>`, `timed_out`, `send_failed`,
 `no_server_timing` (upload finished but the server's timing header was not
 readable), `no_progress`, `burst` (download released all at once by a buffer,
 e.g. antivirus HTTPS scanning), `too_short` or `unknown`. During a capture the
 reason is also shown on screen, e.g. "too little data to measure (burst)".
-
-Fields marked `"unavailable"` are never null — they degrade gracefully when
-the platform or API is not accessible.
 
 ---
 
@@ -54,7 +81,7 @@ the platform or API is not accessible.
 ### 1. Attach the plug-in to your form
 
 In SurveyCTO Form Designer, go to **Attachments** and upload
-`network-cell-info.fieldplugin.zip`.
+`network-cell-info.fieldplugin.zip` (from the root of this repository).
 
 ### 2. Add the capture field
 
@@ -63,6 +90,9 @@ In your form's XLSForm `survey` sheet, add a `text` field with:
 | type | name | label | appearance |
 | --- | --- | --- | --- |
 | `text` | `cell_data_raw` | Capture network signal | `custom-network-cell-info` |
+
+Add a `geopoint` field next to it if you want to link readings to coverage or
+tower data later.
 
 ### 3. Extract values (optional)
 
@@ -76,16 +106,28 @@ if(item-index('"', ${cell_data_raw}, 'download_mbps') >= 0, item-at('"', ${cell_
 
 Replace `download_mbps` with any field name from the table above. The lookup
 is by name, so it doesn't depend on field order, and a field missing from an
-older answer returns `''`. For the metadata-only fields (`download_bytes`,
-`download_ms`, `upload_bytes`, `upload_ms`), first add a `calculate` field
-`plugin_meta` with `plug-in-metadata(${cell_data_raw})`, and use `${plugin_meta}`
-in place of `${cell_data_raw}`.
+older answer returns `''`. For metadata-only fields, first add a `calculate`
+field `plugin_meta` with `plug-in-metadata(${cell_data_raw})`, and use
+`${plugin_meta}` in place of `${cell_data_raw}`.
 
 Values are text, and may be a status such as `unavailable` or
 `insufficient_data`. Wrap them in `number()` only after checking for those.
 
-See `extras/sample-form/network-cell-info-sample-form.xlsx` for every field
-extracted this way.
+`extras/sample-form/network-cell-info-sample-form.xlsx` is a test form that
+extracts every field this way and shows them in a summary note.
+
+### 4. Companion app (optional, Android only)
+
+`companion-app/` is a small Android app with no screen. When installed, the
+plug-in asks it for the SIM operator (country, operator name, MCC+MNC) through
+the `com.ipa.networkinfo.GET_SIM_INFO` intent. It needs the
+`READ_PHONE_STATE` permission, which Android asks the user to grant the first
+time. Without the app, the plug-in uses the internet provider instead
+(`operator_source = ip`).
+
+Build it with `just build-companion-apk` or from the `Build APK` GitHub Action.
+Only an unsigned debug APK is built at present, so install it by sideloading
+or through your device management tool.
 
 ---
 
@@ -94,16 +136,46 @@ extracted this way.
 Pass parameters in the `appearance` column:
 
 ```text
-custom-network-cell-info(speed_test='true', timeout_ms='10000')
+custom-network-cell-info(speed_test='true', repeats='2')
 ```
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `speed_test` | `"true"` | Set `"false"` to skip the fetch speed test (useful for offline-only deployments) |
-| `speed_bytes` | `"10000000"` | Maximum download size per capture, in bytes (data cap) |
-| `upload_bytes` | `"5000000"` | Maximum upload size per capture, in bytes (data cap) |
+| `speed_test` | `"true"` | Set `"false"` to skip the download and upload test (ping and provider lookup still run) |
+| `speed_bytes` | `"10000000"` | Maximum download size per run, in bytes (data cap) |
+| `upload_bytes` | `"5000000"` | Maximum upload size per run, in bytes (data cap) |
 | `duration_ms` | `"8000"` | Maximum time for each of download and upload; on slow links the speed is computed from the data moved so far |
-| `timeout_ms` | `"15000"` | Per-request timeout for the ping probes and carrier lookup, in milliseconds |
+| `early_stop` | `"true"` | Stop a direction once at least 2 s has been measured and the last two samples agree within 10%. Saves data; set `"false"` to always use the full cap or duration |
+| `repeats` | `"1"` | Run the whole test 1–3 times and store the median. Multiplies time and data per capture |
+| `timeout_ms` | `"15000"` | Per-request timeout for the ping probes and provider lookup, in milliseconds |
+
+---
+
+## Privacy and data use
+
+Each capture makes requests from the device to these third-party services:
+
+| Service | Used for | What it receives |
+| --- | --- | --- |
+| `speed.cloudflare.com` | Ping, download and upload test; server time and data centre | The device's public IP address, and test traffic |
+| `ipinfo.io` | Internet provider name, network number and country | The device's public IP address |
+| `ipapi.co` | Fallback if `ipinfo.io` doesn't answer | The device's public IP address |
+
+The public IP address is **not** stored in the answer or metadata. The stored
+values identify the provider and country, not the device or person.
+
+- **Mobile data:** with the defaults, one run uses up to about 10 MB download
+  and 5 MB upload, times `repeats`. Early stop can use less. Set
+  `speed_test='false'` on data-capped devices.
+- **Consent:** tell respondents or facility staff that the device's
+  connection will be tested and its internet provider recorded, as your
+  protocol requires.
+- **Third-party terms:** both lookup services are called without an account.
+  As of December 2026, ipinfo.io's free tier asks for attribution for
+  commercial use, and ipapi.co's free tier allows about 100 lookups a day and
+  says it is not for production use. Check both before large deployments.
+- **Companion app:** reads only the SIM's country and operator. It does not
+  read the phone number, SIM serial or subscriber ID.
 
 ---
 
@@ -118,18 +190,23 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
   download until it is complete, so its speed can't be seen from the browser.
   Upload is timed by the server and is not affected.
 - **Speed is single-connection and capped.** Each direction stops at the byte
-  cap or `duration_ms`. On fast links the default 10 MB download finishes in
-  about 1–2 s; raise `speed_bytes` for a longer, steadier test at the cost of
-  more data per capture.
-- **Signal strength is not captured.** Bars, dBm and network icon are not
-  available to a web page. Record them as separate survey questions.
+  cap, `duration_ms`, or early. On fast links the default 10 MB download
+  finishes in about 1–2 s; raise `speed_bytes` for a longer, steadier test at
+  the cost of more data per capture.
+- **Only the connection in use is measured.** Signal strength (bars, dBm),
+  radio technology (LTE, 5G), other SIMs and nearby Wi-Fi networks are not
+  available to a web page. See issue #36 for what the companion app could add.
 - **`navigator.connection` values are estimates, not measurements.** The
   `connection_type`, `effective_type`, `downlink_mbps`, and `rtt_ms` fields come
   from the browser's Network Information API, which reports rounded estimates
   provided by the OS — not independently measured values. `ping_ms`,
   `jitter_ms`, `download_mbps` and `upload_mbps` are directly measured.
-- **Older Android WebViews and iOS** do not support `navigator.connection`.
-  Affected fields degrade to `"unavailable"` silently.
+- **iOS and older Android WebViews** do not support `navigator.connection`, so
+  `connection_type`, `effective_type`, `downlink_mbps`, `rtt_ms`, `save_data`
+  and `network_changed` are `"unavailable"` there.
+- **Satellite detection relies on a list of provider network numbers.** A
+  satellite service resold under another provider's network number is not
+  detected.
 
 ---
 
