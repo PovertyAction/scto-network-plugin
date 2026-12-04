@@ -23,7 +23,7 @@ jobs:
 
       # Downloads Gradle 8.2 directly — no gradle-wrapper.jar needed in the repo
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.2'
 
