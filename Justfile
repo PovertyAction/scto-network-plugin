@@ -21,10 +21,12 @@ validate:
     node {{ validator }} source/
     node test/check.mjs
 
+# The upstream validator reads zips with system `unzip`, which Windows lacks, so the
+# zip is extracted with Python's zipfile and the folder validated (CI validates the zip itself).
 # Build and validate the field plug-in zip (files at the zip root, no subdirectories)
 build-plugin: validate
     uv run python -m zipfile -c {{ plugin_zip }} source/manifest.json source/template.html source/style.css source/script.js
-    node {{ validator }} {{ plugin_zip }}
+    uv run python -c "import zipfile, tempfile, subprocess, sys; d = tempfile.mkdtemp(); zipfile.ZipFile('{{ plugin_zip }}').extractall(d); sys.exit(subprocess.call(['node', '{{ validator }}', d]))"
 
 # Run pre-commit hooks on all files
 pre-commit-run:
