@@ -1,19 +1,13 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.4.2';
+  var PLUGIN_VERSION = '1.4.3';
 
   // ── Safe accessors ─────────────────────────────────────────────────────────
 
   function param(key, fallback) {
-    try {
-      var v = (typeof getPluginParameter === 'function') ? getPluginParameter(key) : null;
-      return (v != null && v !== '') ? v : fallback;
-    } catch (e) { return fallback; }
-  }
-
-  function currentAnswer() {
-    try { return fieldProperties.CURRENT_ANSWER || ''; } catch (e) { return ''; }
+    var v = getPluginParameter(key);
+    return (v != null && v !== '') ? v : fallback;
   }
 
   // ── DOM refs ───────────────────────────────────────────────────────────────
@@ -28,7 +22,8 @@
   var versionEl = document.getElementById('plugin-version');
   if (versionEl) versionEl.textContent = 'v' + PLUGIN_VERSION;
 
-  function $val(id) { return document.getElementById(id); }
+  var VAL_IDS = ['val-country', 'val-operator', 'val-opid',
+    'val-type', 'val-ping', 'val-jitter', 'val-download', 'val-upload'];
 
   // ── Status helpers ─────────────────────────────────────────────────────────
 
@@ -46,14 +41,14 @@
   }
 
   function showVal(id, text, isError) {
-    var el = $val(id);
+    var el = document.getElementById(id);
     if (!el) return;
     el.textContent = text;
     el.className = 'metric-value default-answer-text-size' + (isError ? ' has-error' : '');
   }
 
   function markLoading(id) {
-    var el = $val(id);
+    var el = document.getElementById(id);
     if (!el) return;
     el.textContent = '…';
     el.className = 'metric-value default-answer-text-size loading';
@@ -193,7 +188,7 @@
   }
 
   function collectSimInfo(timeoutMs) {
-    const isAndroid = document.documentElement.classList.contains('android-collect');
+    var isAndroid = document.documentElement.classList.contains('android-collect');
     if (!isAndroid || typeof launchIntent !== 'function') {
       return collectSimInfoIp(timeoutMs);
     }
@@ -222,7 +217,7 @@
   // ── Phase 2: Web Network Info API ─────────────────────────────────────────
 
   function collectWebApi() {
-    var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    var conn = navigator.connection;
     if (!conn) {
       return { connection_type: 'unavailable', effective_type: 'unavailable', downlink_mbps: 'unavailable', rtt_ms: 'unavailable' };
     }
@@ -507,7 +502,8 @@
     });
   }
 
-  // Resolves to { mbps, bytes, ms, error }. mbps is a number string, or
+  // Resolves to { <prefix>_mbps, _bytes, _ms, _error } with prefix
+  // 'download' or 'upload'. mbps is a number string, or
   // 'insufficient_data' (data moved but too little was measured) or
   // 'unavailable' (no data moved: offline, blocked or server error).
   // error is 'none' with a speed, else one of FAILURE_REASONS: the last
@@ -519,7 +515,24 @@
   // finished but the Server-Timing header was missing), no_progress (no
   // download progress events), burst (download data arrived all at once from
   // a buffer, e.g. antivirus HTTPS scanning), too_short, unknown.
+  // Combines a direction's samples into { mbps, bytes, ms, error }.
+  function summarise(samples, progressed, lastReason) {
+    var t = { bytes: 0, ms: 0 };
+    samples.forEach(function (s) { t.bytes += s.bytes; t.ms += s.ms; });
+    if (t.ms < MIN_TOTAL_MS || t.bytes <= 0) {
+      var status = progressed ? 'insufficient_data' : 'unavailable';
+      return { mbps: status, bytes: status, ms: status, error: lastReason || 'too_short' };
+    }
+    return {
+      mbps:  (t.bytes * 8 / (t.ms / 1000) / 1e6).toFixed(2),
+      bytes: String(t.bytes),
+      ms:    String(Math.round(t.ms)),
+      error: 'none',
+    };
+  }
+
   function runThroughput(isUpload, capBytes, durationMs) {
+    var prefix     = isUpload ? 'upload' : 'download';
     var deadline   = performance.now() + durationMs;
     var samples    = [];   // excludes the warm-up chunk
     var lastRate   = null; // bytes/ms of the latest sample, warm-up included
@@ -528,19 +541,10 @@
     var lastReason = null;
     var i          = 0;
 
-    function summarise() {
-      var t = { bytes: 0, ms: 0 };
-      samples.forEach(function (s) { t.bytes += s.bytes; t.ms += s.ms; });
-      if (t.ms < MIN_TOTAL_MS || t.bytes <= 0) {
-        var status = progressed ? 'insufficient_data' : 'unavailable';
-        return { mbps: status, bytes: status, ms: status, error: lastReason || 'too_short' };
-      }
-      return {
-        mbps:  (t.bytes * 8 / (t.ms / 1000) / 1e6).toFixed(2),
-        bytes: String(t.bytes),
-        ms:    String(Math.round(t.ms)),
-        error: 'none',
-      };
+    function done() {
+      var r = summarise(samples, progressed, lastReason), out = {};
+      ['mbps', 'bytes', 'ms', 'error'].forEach(function (k) { out[prefix + '_' + k] = r[k]; });
+      return out;
     }
 
     function next() {
@@ -549,7 +553,7 @@
       if (lastRate !== null) {
         size = Math.min(size, Math.floor(lastRate * remainingMs * FIT_FRACTION));
       }
-      if (remainingMs <= 0 || size < MIN_CHUNK) return Promise.resolve(summarise());
+      if (remainingMs <= 0 || size < MIN_CHUNK) return Promise.resolve(done());
       var isWarmUp = (i === 0);
       i++;
       requested += size;
@@ -560,24 +564,12 @@
           lastRate = c.sample.bytes / c.sample.ms;
           if (!isWarmUp) samples.push(c.sample);
         }
-        if (!c.completed || c.stop) return summarise();   // out of time, error, or no timing
+        if (!c.completed || c.stop) return done();   // out of time, error, or no timing
         return next();
       });
     }
 
     return next();
-  }
-
-  function runDownload(bytes, durationMs) {
-    return runThroughput(false, bytes, durationMs).then(function (r) {
-      return { download_mbps: r.mbps, download_bytes: r.bytes, download_ms: r.ms, download_error: r.error };
-    });
-  }
-
-  function runUpload(bytes, durationMs) {
-    return runThroughput(true, bytes, durationMs).then(function (r) {
-      return { upload_mbps: r.mbps, upload_bytes: r.bytes, upload_ms: r.ms, upload_error: r.error };
-    });
   }
 
   // ── Capture orchestration ─────────────────────────────────────────────────
@@ -593,8 +585,7 @@
 
     setLoading(true);
     setStatus('Measuring…', 'working');
-    ['val-country', 'val-operator', 'val-opid',
-     'val-type', 'val-ping', 'val-jitter', 'val-download', 'val-upload'].forEach(markLoading);
+    VAL_IDS.forEach(markLoading);
     if (resultsCard) resultsCard.style.display = 'block';
 
     collectSimInfo(timeoutMs)
@@ -618,10 +609,10 @@
           }
           // Run sequentially so download and upload don't compete for the link
           setStatus('Measuring download…', 'working');
-          return runDownload(speedBytes, durationMs).then(function (dl) {
+          return runThroughput(false, speedBytes, durationMs).then(function (dl) {
             showVal('val-download', fmtMbps(dl.download_mbps, dl.download_error));
             setStatus('Measuring upload…', 'working');
-            return runUpload(uploadBytes, durationMs).then(function (ul) {
+            return runThroughput(true, uploadBytes, durationMs).then(function (ul) {
               return [simInfo, webInfo, pingResult, dl, ul];
             });
           });
@@ -658,34 +649,9 @@
 
         setAnswer(JSON.stringify(result));
 
-        // Metadata also carries the bytes and time each speed was computed
-        // from, for checking test quality (e.g. flagging very short tests).
-        if (typeof setMetaData === 'function') {
-          setMetaData(JSON.stringify({
-            timestamp:       result.timestamp,
-            plugin_version:  result.plugin_version,
-            platform:        result.platform,
-            operator_source: result.operator_source,
-            sim_country:     result.sim_country,
-            sim_operator:    result.sim_operator,
-            sim_operator_id: result.sim_operator_id,
-            connection_type: result.connection_type,
-            effective_type:  result.effective_type,
-            ping_ms:         result.ping_ms,
-            jitter_ms:       result.jitter_ms,
-            ping_samples:    pingResult.diag.ping_samples,
-            ping_method:     pingResult.diag.ping_method,
-            server_colo:     result.server_colo,
-            download_mbps:   result.download_mbps,
-            download_bytes:  dlResult.download_bytes,
-            download_ms:     dlResult.download_ms,
-            download_error:  dlResult.download_error,
-            upload_mbps:     result.upload_mbps,
-            upload_bytes:    ulResult.upload_bytes,
-            upload_ms:       ulResult.upload_ms,
-            upload_error:    ulResult.upload_error,
-          }));
-        }
+        // Metadata also carries how each value was measured: ping probes,
+        // and the bytes, time and failure reason behind each speed.
+        setMetaData(JSON.stringify(Object.assign({}, result, pingResult.diag, dlResult, ulResult)));
 
         setStatus('Measured at ' + new Date().toLocaleTimeString(), 'success');
         setLoading(false);
@@ -705,14 +671,13 @@
   // ── Required globals ──────────────────────────────────────────────────────
 
   function clearAnswer() {
-    ['val-country', 'val-operator', 'val-opid',
-     'val-type', 'val-ping', 'val-jitter', 'val-download', 'val-upload'].forEach(function (id) {
-      var el = $val(id);
+    VAL_IDS.forEach(function (id) {
+      var el = document.getElementById(id);
       if (el) { el.textContent = '—'; el.className = 'metric-value default-answer-text-size'; }
     });
     if (resultsCard) resultsCard.style.display = 'none';
     setStatus('', '');
-    if (typeof setMetaData === 'function') setMetaData('');
+    setMetaData('');
   }
 
   function setFocus() {
@@ -725,7 +690,7 @@
   // ── Resume / read-only restore ────────────────────────────────────────────
 
   (function restoreOnLoad() {
-    var saved = currentAnswer();
+    var saved = fieldProperties.CURRENT_ANSWER || '';
     if (!saved || saved.length < 2) return;
     try {
       var data = JSON.parse(saved);
@@ -733,5 +698,10 @@
       setStatus('Measured at ' + (data.timestamp ? new Date(data.timestamp).toLocaleTimeString() : '?'), 'success');
     } catch (e) {}
   }());
+
+  // Pure helpers, exposed only when a test runner sets __NCI_TEST__
+  if (window.__NCI_TEST__) {
+    window.__nci = { parseServerTiming: parseServerTiming, serverMs: serverMs, median: median, summarise: summarise };
+  }
 
 }());

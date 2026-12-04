@@ -2,8 +2,6 @@ name: Pre-commit
 
 on:
   pull_request:
-    branches:
-      - main
 
 jobs:
   pre-commit:
@@ -19,3 +17,36 @@ jobs:
       - name: Sync uv
         run: uv sync --locked --all-extras --dev
       - uses: pre-commit/action@v3.0.1
+
+  plugin:
+    runs-on: ubuntu-latest
+    env:
+      VALIDATOR: .claude/skills/surveycto-skill/assets/field-plugin-test-harness/validate.mjs
+      ZIP: network-cell-info.fieldplugin.zip
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Validate source and run checks
+        run: |
+          node "$VALIDATOR" source/
+          node test/check.mjs
+      - name: Build and validate zip
+        run: |
+          python3 -m zipfile -c /tmp/$ZIP source/manifest.json source/template.html source/style.css source/script.js
+          node "$VALIDATOR" /tmp/$ZIP
+      - name: Committed zip matches source
+        run: |
+          node "$VALIDATOR" "$ZIP"
+          for f in manifest.json template.html style.css script.js; do
+            unzip -p "$ZIP" "$f" | tr -d '\r' | cmp - <(tr -d '\r' < "source/$f") \
+              || { echo "::error::$ZIP is out of date ($f). Run: just build-plugin"; exit 1; }
+          done
+      - name: Version bumped when source changed
+        run: |
+          base="origin/${{ github.base_ref }}"
+          if ! git diff --quiet "$base"...HEAD -- source/; then
+            old=$(git show "$base:source/manifest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+            new=$(python3 -c 'import json; print(json.load(open("source/manifest.json"))["version"])')
+            [ "$old" != "$new" ] || { echo "::error::source/ changed but manifest version is still $new"; exit 1; }
+          fi
