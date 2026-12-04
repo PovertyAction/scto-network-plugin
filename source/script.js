@@ -451,12 +451,14 @@
   }
 
   // Resolves to { sample: {bytes, ms} | null, completed, progressed, stop,
-  // reason }.
+  // reason, ended }.
   //   completed:  the request finished within the time budget
   //   progressed: any data was seen moving (to tell 'insufficient_data'
   //               from 'unavailable')
   //   stop:       later chunks can't produce a sample either
   //   reason:     why there is no sample (see FAILURE_REASONS), else null
+  //   ended:      why the request ended early (e.g. 'timed_out'), even if
+  //               a partial sample was kept; null if it completed normally
   function measureChunk(isUpload, size, maxMs) {
     return new Promise(function (resolve) {
       var url = isUpload
@@ -500,7 +502,7 @@
         }
         resolve({
           sample: sample, completed: completed, progressed: progressed || completed,
-          stop: stop, reason: sample ? null : (reason || 'unknown'),
+          stop: stop, reason: sample ? null : (reason || 'unknown'), ended: reason || null,
         });
       }
 
@@ -616,7 +618,7 @@
           lastRate = c.sample.bytes / c.sample.ms;
           if (!isWarmUp) samples.push(c.sample);
         }
-        if (!c.completed || c.stop) return done(c.reason === 'timed_out' ? 'time' : 'error');
+        if (!c.completed || c.stop) return done(c.ended === 'timed_out' ? 'time' : 'error');
         if (earlyStop && isStable(samples)) return done('stable');
         return next();
       });
@@ -739,11 +741,13 @@
         var first = runs[0], last = runs[runs.length - 1];
         var col = function (f) { return runs.map(f); };
         var pingMs = medianField(col(function (r) { return r.ping.ping_ms; }), 0);
+        var jitMs  = medianField(col(function (r) { return r.ping.jitter_ms; }), 0);
         var lossP  = medianField(col(function (r) { return r.ping.ping_loss_pct; }), 0);
         var dlMbps = medianField(col(function (r) { return r.speed.download_mbps; }), 2);
         var ulMbps = medianField(col(function (r) { return r.speed.upload_mbps; }), 2);
 
         showVal('val-ping',     fmtPing(pingMs, first.ping.trace.server_colo, lossP));
+        showVal('val-jitter',   jitMs !== 'unavailable' ? jitMs + ' ms' : 'unavailable');
         showVal('val-download', fmtMbps(dlMbps, last.speed.download_error));
         showVal('val-upload',   fmtMbps(ulMbps, last.speed.upload_error));
 
@@ -760,7 +764,7 @@
           downlink_mbps:    webInfo.downlink_mbps,
           rtt_ms:           webInfo.rtt_ms,
           ping_ms:          pingMs,
-          jitter_ms:        medianField(col(function (r) { return r.ping.jitter_ms; }), 0),
+          jitter_ms:        jitMs,
           server_colo:      first.ping.trace.server_colo,
           download_mbps:    dlMbps,
           upload_mbps:      ulMbps,
@@ -843,7 +847,7 @@
     window.__nci = {
       parseServerTiming: parseServerTiming, serverMs: serverMs, median: median, summarise: summarise,
       parseTrace: parseTrace, lossPct: lossPct, isStable: isStable, medianField: medianField,
-      parseIsp: parseIsp, simFromIsp: simFromIsp, webviewVersion: webviewVersion,
+      parseIsp: parseIsp, simFromIsp: simFromIsp, webviewVersion: webviewVersion, runThroughput: runThroughput,
     };
   }
 

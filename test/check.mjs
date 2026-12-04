@@ -20,6 +20,17 @@ for (const id of ['btn-capture', 'status-msg', 'results-card', 'plugin-version',
 }
 
 // 3. Pure helpers, loaded in a sandbox with a minimal host stub
+const clock = { now: 0 };
+// Download that streams a little, then never finishes (cut off by duration_ms)
+class FakeXhr {
+  open() {}
+  setRequestHeader() {}
+  abort() {}
+  send() {
+    clock.now += 10; this.onprogress({ loaded: 1000 });
+    clock.now += 10; this.onprogress({ loaded: 2000 });
+  }
+}
 const window = { __NCI_TEST__: true };
 const ctx = vm.createContext({
   window,
@@ -28,7 +39,12 @@ const ctx = vm.createContext({
     documentElement: { classList: { contains: () => false } },
   },
   navigator: {},
-  performance: { now: () => 0 },
+  performance: { now: () => clock.now },
+  // Fake timer: fires once the current synchronous work is done, with the
+  // clock moved to its due time
+  setTimeout: (fn, ms) => { const due = clock.now + ms; Promise.resolve().then(() => { clock.now = due; fn(); }); },
+  clearTimeout: () => {},
+  XMLHttpRequest: FakeXhr,
   fieldProperties: { CURRENT_ANSWER: '' },
   getPluginParameter: () => null,
   setAnswer: () => {},
@@ -106,5 +122,10 @@ assert.deepEqual({ ...t.simFromIsp(skipped) }, { sim_country: 'unavailable', sim
 assert.equal(t.webviewVersion('Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Version/4.0 Chrome/120.0.6099.230 Mobile Safari/537.36'), 'Chrome 120.0.6099.230');
 assert.equal(t.webviewVersion('Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Version/17.4 Mobile/15E148 Safari/604.1'), 'Safari 17.4');
 assert.equal(t.webviewVersion(''), 'unavailable');
+
+// runThroughput: a download cut off by duration_ms ends as 'time', even
+// though the cut-off chunk still gave a valid partial sample
+const dl = await t.runThroughput(false, 10e6, 8000, true);
+assert.equal(dl.download_stop, 'time');
 
 console.log('OK: test/check.mjs');
