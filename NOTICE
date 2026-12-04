@@ -1,0 +1,9 @@
+network-cell-info SurveyCTO field plug-in
+Copyright 2024-2026 Innovations for Poverty Action
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository includes, in .claude/skills/surveycto-skill/, the SurveyCTO
+agent skill (https://github.com/surveycto/surveycto-agent-skill, release
+v1.0.0-beta.8), licensed under the Apache License, Version 2.0. Its license
+is kept at .claude/skills/surveycto-skill/LICENSE.
