@@ -90,15 +90,17 @@ assert.equal(t.medianField(['10.00', '30.00', '20.00'], 2), '20.00');
 assert.equal(t.medianField(['40', 'unavailable', '60'], 0), '50');
 assert.equal(t.medianField(['insufficient_data', 'unavailable'], 2), 'unavailable');
 
-// ISP: satellite flag from ASN, unavailable when missing; SIM fallback
-const sat = t.finishIsp({ isp_country: 'NG', isp_name: 'Space Exploration Technologies Corporation', isp_asn: 'AS14593' });
-assert.equal(sat.isp_is_satellite, 'true');
-assert.equal(t.finishIsp({ isp_country: 'NG', isp_name: 'MTN Nigeria', isp_asn: 'AS29465' }).isp_is_satellite, 'false');
-const noIsp = t.finishIsp({});
+// ISP: parse ipinfo.io, satellite flag from ASN; SIM fallback only from a real lookup
+const sat = t.parseIsp({ country: 'NG', org: 'AS14593 Space Exploration Technologies Corporation', ip: '203.0.113.9' });
+assert.deepEqual({ ...sat }, { isp_country: 'NG', isp_name: 'Space Exploration Technologies Corporation', isp_asn: 'AS14593', isp_is_satellite: 'true' });
+assert.equal(t.parseIsp({ country: 'NG', org: 'AS29465 MTN Nigeria' }).isp_is_satellite, 'false');
+const noIsp = t.parseIsp({});
 assert.deepEqual([noIsp.isp_name, noIsp.isp_asn, noIsp.isp_is_satellite], ['unavailable', 'unavailable', 'unavailable']);
 assert.equal(t.simFromIsp(sat).operator_source, 'ip');
 assert.equal(t.simFromIsp(sat).sim_operator_id, 'AS14593');
 assert.equal(t.simFromIsp(noIsp).operator_source, 'unavailable');
+const skipped = { isp_country: 'skipped', isp_name: 'skipped', isp_asn: 'skipped', isp_is_satellite: 'skipped' };
+assert.deepEqual({ ...t.simFromIsp(skipped) }, { sim_country: 'unavailable', sim_operator: 'unavailable', sim_operator_id: 'unavailable', operator_source: 'unavailable' });
 
 // webviewVersion
 assert.equal(t.webviewVersion('Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Version/4.0 Chrome/120.0.6099.230 Mobile Safari/537.36'), 'Chrome 120.0.6099.230');

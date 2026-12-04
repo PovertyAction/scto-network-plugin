@@ -113,8 +113,8 @@ Triggered when enumerator taps `#btn-capture`. Phases, in code order:
 ### Phase 1 — SIM operator and internet provider (in parallel)
 
 - SIM: Android Collect only (`document.documentElement.classList.contains('android-collect')`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`). `readSim()` resolves to the SIM fields or null.
-- ISP: **always** looked up from the public IP (`collectIspInfo`: ipinfo.io, then ipapi.co) → `isp_name`, `isp_asn`, `isp_country`, `isp_is_satellite` (ASN in `SATELLITE_ASNS`, holder names checked in RIPEstat). Never store the IP address.
-- If the SIM can't be read, `simFromIsp()` fills the `sim_*` fields from the ISP and `operator_source = 'ip'`; otherwise `'sim'`.
+- ISP: **opt-in** (`isp_lookup='true'`, default off — it sends the IP address to a third party). `collectIspInfo` calls ipinfo.io only → `isp_name`, `isp_asn`, `isp_country`, `isp_is_satellite` (ASN in `SATELLITE_ASNS`, holder names checked in RIPEstat). Off → all `skipped`. Never store the IP address. Don't add other IP lookup services (ipapi.co's free tier is not for production use).
+- If the SIM can't be read, `simFromIsp()` fills the `sim_*` fields from the ISP (`operator_source = 'ip'`) when a lookup succeeded, else `unavailable`; with the SIM, `'sim'`.
 
 ### Phase 2 — Web API
 
@@ -169,6 +169,7 @@ Pure helpers are exposed on `window.__nci` only when `window.__NCI_TEST__` is se
 | `speed_bytes` | `"10000000"` | Max download bytes per run (data cap) |
 | `upload_bytes` | `"5000000"` | Max upload bytes per run (data cap) |
 | `duration_ms` | `"8000"` | Max time per direction; partial transfer still yields a speed |
+| `isp_lookup` | `"false"` | `"true"` looks up the ISP via ipinfo.io (sends the IP address) |
 | `early_stop` | `"true"` | Stop a direction once results are stable (`isStable()`) |
 | `repeats` | `"1"` | Run the test 1–3 times; answer stores medians |
 | `timeout_ms` | `"15000"` | Per-request timeout for ping probes and ISP lookup |

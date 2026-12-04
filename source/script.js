@@ -99,6 +99,7 @@
 
   // Internet provider seen by the speed test server, e.g. "Starlink (satellite)"
   function fmtIsp(name, satellite) {
+    if (name === 'skipped') return 'not looked up';
     if (!name || name === 'unavailable') return 'unavailable';
     return name + (satellite === 'true' ? ' (satellite)' : '');
   }
@@ -132,11 +133,12 @@
   // SIM: on Android, the IPA Network Info companion app reads the SIM's
   // operator via TelephonyManager. Not available on iOS/web or without the app.
   //
-  // Internet provider (ISP): always looked up from the public IP address, so
-  // a test that runs over facility Wi-Fi or satellite broadband records the
-  // network the data really went through, which may differ from the SIM.
-  // When the SIM can't be read, the ISP also fills the SIM fields
-  // (operator_source = 'ip'), as before.
+  // Internet provider (ISP): looked up from the public IP address via
+  // ipinfo.io, only when the form opts in with isp_lookup='true' (it sends
+  // the device's IP address to a third party). It records the network the
+  // test really went through (e.g. facility Wi-Fi or satellite), which may
+  // differ from the SIM. When the SIM can't be read, the ISP also fills the
+  // SIM fields (operator_source = 'ip').
 
   var COMPANION_INTENT = 'com.ipa.networkinfo.GET_SIM_INFO';
 
@@ -153,64 +155,40 @@
     AS22351: 'Intelsat',
   };
 
-  var IP_LOOKUP_ENDPOINTS = [
-    {
-      url: 'https://ipinfo.io/json',
-      parse: function (d) {
-        // org: "AS20294 MTN Nigeria Communications Limited"
-        var org = d.org || '';
-        return {
-          isp_country: d.country || '',
-          isp_name:    org.replace(/^AS\d+\s+/, '').trim(),
-          isp_asn:     (org.match(/^(AS\d+)/) || [])[1] || '',
-        };
-      },
-    },
-    {
-      url: 'https://ipapi.co/json/',
-      parse: function (d) {
-        // org: "MTN Nigeria Communications Limited" (no ASN prefix)
-        return { isp_country: d.country_code || '', isp_name: d.org || '', isp_asn: d.asn || '' };
-      },
-    },
-  ];
+  var ISP_LOOKUP_URL = 'https://ipinfo.io/json';
+  var ISP_FIELDS = ['isp_country', 'isp_name', 'isp_asn', 'isp_is_satellite'];
 
-  // Fills in the satellite flag and 'unavailable' for missing values.
-  function finishIsp(r) {
-    r.isp_is_satellite = r.isp_asn ? String(!!SATELLITE_ASNS[r.isp_asn.toUpperCase()]) : 'unavailable';
-    ['isp_country', 'isp_name', 'isp_asn'].forEach(function (k) { r[k] = r[k] || 'unavailable'; });
+  // ipinfo.io response -> ISP fields. org: "AS20294 MTN Nigeria Communications Limited"
+  function parseIsp(d) {
+    var org = (d && d.org) || '';
+    var asn = (org.match(/^(AS\d+)/) || [])[1] || '';
+    return {
+      isp_country:      (d && d.country) || 'unavailable',
+      isp_name:         org.replace(/^AS\d+\s+/, '').trim() || 'unavailable',
+      isp_asn:          asn || 'unavailable',
+      isp_is_satellite: asn ? String(!!SATELLITE_ASNS[asn.toUpperCase()]) : 'unavailable',
+    };
+  }
+
+  function ispAll(value) {
+    var r = {};
+    ISP_FIELDS.forEach(function (k) { r[k] = value; });
     return r;
   }
 
-  // Resolves to { isp_country, isp_name, isp_asn, isp_is_satellite }; every
-  // value is 'unavailable' if no lookup service answered. The IP address
-  // itself is never stored.
-  function collectIspInfo(timeoutMs) {
-    var perEndpointMs = Math.min(timeoutMs, 8000);
-
-    function tryEndpoint(i) {
-      if (i >= IP_LOOKUP_ENDPOINTS.length) return Promise.resolve(finishIsp({}));
-      var ep    = IP_LOOKUP_ENDPOINTS[i];
-      var ctrl  = new AbortController();
-      var timer = setTimeout(function () { ctrl.abort(); }, perEndpointMs);
-
-      return fetch(ep.url, { cache: 'no-store', signal: ctrl.signal })
-        .then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.json();
-        })
-        .then(function (data) {
-          clearTimeout(timer);
-          var r = ep.parse(data);
-          return (r.isp_name || r.isp_country) ? finishIsp(r) : tryEndpoint(i + 1);
-        })
-        .catch(function () {
-          clearTimeout(timer);
-          return tryEndpoint(i + 1);
-        });
-    }
-
-    return tryEndpoint(0);
+  // Resolves to the ISP fields: all 'skipped' when not opted in, all
+  // 'unavailable' if the lookup fails. The IP address itself is never stored.
+  function collectIspInfo(enabled, timeoutMs) {
+    if (!enabled) return Promise.resolve(ispAll('skipped'));
+    var ctrl  = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, Math.min(timeoutMs, 8000));
+    return fetch(ISP_LOOKUP_URL, { cache: 'no-store', signal: ctrl.signal })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (d) { clearTimeout(timer); return parseIsp(d); })
+      .catch(function () { clearTimeout(timer); return ispAll('unavailable'); });
   }
 
   // Resolves to the SIM fields from the companion app, or null.
@@ -241,11 +219,11 @@
 
   // SIM fields filled from the ISP lookup when the SIM can't be read
   function simFromIsp(isp) {
-    var ok = isp.isp_name !== 'unavailable' || isp.isp_country !== 'unavailable';
+    var ok = isp.isp_name !== 'unavailable' && isp.isp_name !== 'skipped';
     return {
-      sim_country:     isp.isp_country,
-      sim_operator:    isp.isp_name,
-      sim_operator_id: isp.isp_asn,
+      sim_country:     ok ? isp.isp_country : 'unavailable',
+      sim_operator:    ok ? isp.isp_name    : 'unavailable',
+      sim_operator_id: ok ? isp.isp_asn     : 'unavailable',
       operator_source: ok ? 'ip' : 'unavailable',
     };
   }
@@ -694,6 +672,7 @@
   function capture() {
     var doSpeed     = param('speed_test',    'true')   !== 'false';
     var earlyStop   = param('early_stop',    'true')   !== 'false';
+    var ispLookup   = param('isp_lookup',    'false')  === 'true';
     var speedBytes  = parseInt(param('speed_bytes',  '10000000'), 10);
     var uploadBytes = parseInt(param('upload_bytes', '5000000'),  10);
     var timeoutMs   = parseInt(param('timeout_ms',   '15000'),    10);
@@ -741,7 +720,7 @@
       });
     }
 
-    Promise.all([readSim(), collectIspInfo(timeoutMs)])
+    Promise.all([readSim(), collectIspInfo(ispLookup, timeoutMs)])
       .then(function (both) {
         var isp     = both[1];
         var simInfo = both[0] || simFromIsp(isp);
@@ -864,7 +843,7 @@
     window.__nci = {
       parseServerTiming: parseServerTiming, serverMs: serverMs, median: median, summarise: summarise,
       parseTrace: parseTrace, lossPct: lossPct, isStable: isStable, medianField: medianField,
-      finishIsp: finishIsp, simFromIsp: simFromIsp, webviewVersion: webviewVersion,
+      parseIsp: parseIsp, simFromIsp: simFromIsp, webviewVersion: webviewVersion,
     };
   }
 

@@ -24,14 +24,14 @@ Every value is text. A value the device or network can't provide is
 | `timestamp` | ISO 8601 capture time (device clock) | All |
 | `plugin_version` | Plug-in version that took the measurement. Results from before 1.4.0 used a different method and are not directly comparable | All |
 | `platform` | `android`, `ios`, `web` or `unknown` | All |
-| `operator_source` | Where the `sim_*` fields came from: `sim` (companion app) or `ip` (the internet provider, when the SIM can't be read) | All |
+| `operator_source` | Where the `sim_*` fields came from: `sim` (companion app), `ip` (the internet provider, when the SIM can't be read and `isp_lookup='true'`) or `unavailable` | All |
 | `sim_country` | SIM country (`sim`) or provider country code (`ip`) | All |
 | `sim_operator` | SIM operator or internet provider name | All |
 | `sim_operator_id` | MCC+MNC if `sim`, network number (ASN, e.g. `AS29465`) if `ip` | All |
-| `isp_name` | Internet provider the test ran through, from the public IP address. Can differ from the SIM, e.g. on facility Wi-Fi | All (requires internet) |
-| `isp_asn` | Provider network number, e.g. `AS29465` | All (requires internet) |
-| `isp_country` | Provider country code, e.g. `NG` | All (requires internet) |
-| `isp_is_satellite` | `true` if the provider is a known satellite internet provider (Starlink, Viasat, HughesNet, OneWeb, Avanti, Yahsat, Eutelsat, Intelsat) | All (requires internet) |
+| `isp_name` | Internet provider the test ran through, from the public IP address via ipinfo.io. Can differ from the SIM, e.g. on facility Wi-Fi. `skipped` unless `isp_lookup='true'` | All (requires internet, opt-in) |
+| `isp_asn` | Provider network number, e.g. `AS29465` | All (requires internet, opt-in) |
+| `isp_country` | Provider country code, e.g. `NG` | All (requires internet, opt-in) |
+| `isp_is_satellite` | `true` if the provider is a known satellite internet provider (Starlink, Viasat, HughesNet, OneWeb, Avanti, Yahsat, Eutelsat, Intelsat) | All (requires internet, opt-in) |
 | `connection_type` | Network type (`wifi`, `cellular`, etc.) | Android with Network Information API |
 | `effective_type` | Speed class estimated by the browser (`4g`, `3g`, `2g`, `slow-2g`); not the radio technology | Android with Network Information API |
 | `downlink_mbps` | OS estimate of downlink bandwidth in Mbps | Android with Network Information API |
@@ -122,8 +122,8 @@ extracts every field this way and shows them in a summary note.
 plug-in asks it for the SIM operator (country, operator name, MCC+MNC) through
 the `com.ipa.networkinfo.GET_SIM_INFO` intent. It needs the
 `READ_PHONE_STATE` permission, which Android asks the user to grant the first
-time. Without the app, the plug-in uses the internet provider instead
-(`operator_source = ip`).
+time. Without the app, the operator fields are `unavailable`, or the
+internet provider if `isp_lookup='true'` (`operator_source = ip`).
 
 Build it with `just build-companion-apk` or from the `Build APK` GitHub Action.
 Only an unsigned debug APK is built at present, so install it by sideloading
@@ -145,6 +145,7 @@ custom-network-cell-info(speed_test='true', repeats='2')
 | `speed_bytes` | `"10000000"` | Maximum download size per run, in bytes (data cap) |
 | `upload_bytes` | `"5000000"` | Maximum upload size per run, in bytes (data cap) |
 | `duration_ms` | `"8000"` | Maximum time for each of download and upload; on slow links the speed is computed from the data moved so far |
+| `isp_lookup` | `"false"` | Set `"true"` to look up the internet provider (`isp_*` fields, satellite flag) from the device's public IP address via ipinfo.io. Off by default because it sends the IP address to a third party |
 | `early_stop` | `"true"` | Stop a direction once at least 2 s has been measured and the last two samples agree within 10%. Saves data; set `"false"` to always use the full cap or duration |
 | `repeats` | `"1"` | Run the whole test 1–3 times and store the median. Multiplies time and data per capture |
 | `timeout_ms` | `"15000"` | Per-request timeout for the ping probes and provider lookup, in milliseconds |
@@ -158,8 +159,7 @@ Each capture makes requests from the device to these third-party services:
 | Service | Used for | What it receives |
 | --- | --- | --- |
 | `speed.cloudflare.com` | Ping, download and upload test; server time and data centre | The device's public IP address, and test traffic |
-| `ipinfo.io` | Internet provider name, network number and country | The device's public IP address |
-| `ipapi.co` | Fallback if `ipinfo.io` doesn't answer | The device's public IP address |
+| `ipinfo.io` | Internet provider name, network number and country. **Only with `isp_lookup='true'`** | The device's public IP address |
 
 The public IP address is **not** stored in the answer or metadata. The stored
 values identify the provider and country, not the device or person.
@@ -170,10 +170,10 @@ values identify the provider and country, not the device or person.
 - **Consent:** tell respondents or facility staff that the device's
   connection will be tested and its internet provider recorded, as your
   protocol requires.
-- **Third-party terms:** both lookup services are called without an account.
-  As of December 2026, ipinfo.io's free tier asks for attribution for
-  commercial use, and ipapi.co's free tier allows about 100 lookups a day and
-  says it is not for production use. Check both before large deployments.
+- **Third-party terms:** ipinfo.io is called without an account, under its
+  free tier. Internet provider data is provided by
+  [IPinfo](https://ipinfo.io). Check its current terms before large
+  deployments.
 - **Companion app:** reads only the SIM's country and operator. It does not
   read the phone number, SIM serial or subscriber ID.
 
