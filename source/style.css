@@ -131,6 +131,8 @@
 .icon-operator { background: #fff8e1; color: #c45f00; }
 .icon-opid     { background: #ede7f6; color: #4527a0; }
 .icon-isp      { background: #e0f7fa; color: #006064; }
+.icon-loaded   { background: #fbe9e7; color: #bf360c; }
+.icon-reach    { background: #e8eaf6; color: #283593; }
 
 /* Network icons */
 .icon-type     { background: #e3f2fd; color: #1565c0; }

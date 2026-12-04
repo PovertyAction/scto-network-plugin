@@ -15,7 +15,7 @@ assert.equal(m[1], manifest.version, 'PLUGIN_VERSION must equal manifest.json ve
 
 // 2. DOM ids script.js depends on
 const template = src('template.html');
-for (const id of ['btn-capture', 'status-msg', 'results-card', 'plugin-version', 'val-isp']) {
+for (const id of ['btn-capture', 'status-msg', 'results-card', 'plugin-version', 'val-isp', 'val-loaded', 'val-reach']) {
   assert.ok(template.includes(`id="${id}"`), `template.html is missing id="${id}"`);
 }
 
@@ -127,5 +127,39 @@ assert.equal(t.webviewVersion(''), 'unavailable');
 // though the cut-off chunk still gave a valid partial sample
 const dl = await t.runThroughput(false, 10e6, 8000, true);
 assert.equal(dl.download_stop, 'time');
+
+// parseTrace: protocol details
+const tr2 = t.parseTrace('colo=LOS\nhttp=http/3\ntls=TLSv1.3\n', 0);
+assert.equal(tr2.http_protocol, 'http/3');
+assert.equal(tr2.tls_version, 'TLSv1.3');
+
+// setupTimings: new connection, reused connection, no detailed timing
+const fresh = t.setupTimings({ requestStart: 300, domainLookupStart: 10, domainLookupEnd: 60, connectStart: 60, secureConnectionStart: 140, connectEnd: 280, nextHopProtocol: 'h2' });
+assert.deepEqual({ ...fresh }, { dns_ms: '50', connect_ms: '220', tls_ms: '140', connection_reused: 'false', next_hop_protocol: 'h2' });
+const reused = t.setupTimings({ requestStart: 5, domainLookupStart: 5, domainLookupEnd: 5, connectStart: 5, secureConnectionStart: 0, connectEnd: 5, nextHopProtocol: 'h2' });
+assert.equal(reused.connection_reused, 'true');
+assert.equal(reused.tls_ms, '0');
+assert.equal(t.setupTimings({ requestStart: 0 }).dns_ms, 'unavailable');
+assert.equal(t.setupTimings(null).connect_ms, 'unavailable');
+
+// portalStatus
+assert.equal(t.portalStatus(true, true, 'not_needed'), 'no');
+assert.equal(t.portalStatus(false, false, 'failed'), 'offline');
+assert.equal(t.portalStatus(false, true, 'answered'), 'likely');
+assert.equal(t.portalStatus(false, true, 'failed'), 'unknown');
+
+// targets and reachability
+assert.deepEqual([...t.parseTargets('https://a.org  http://b.org/x ftp://c.org notaurl https://d.org https://e.org https://f.org https://g.org')],
+  ['https://a.org', 'http://b.org/x', 'https://d.org', 'https://e.org', 'https://f.org']);
+assert.equal(t.parseTargets('').length, 0);
+assert.deepEqual({ ...t.summariseReach(['a.org=120', 'b.org=fail']) }, { reach: 'a.org=120 b.org=fail', reach_ok: '1/2' });
+assert.deepEqual({ ...t.summariseReach([]) }, { reach: 'skipped', reach_ok: 'skipped' });
+assert.equal(t.fmtReach('1/2', 'a.org=120 b.org=fail'), '1 of 2 reached (b.org=fail)');
+assert.equal(t.fmtReach('skipped', 'skipped'), 'not set');
+
+// fmtLoaded
+assert.equal(t.fmtLoaded('220', '340'), 'down 220 ms, up 340 ms');
+assert.equal(t.fmtLoaded('skipped', 'skipped'), 'skipped');
+assert.equal(t.fmtLoaded('220', 'unavailable'), 'down 220 ms, up unavailable');
 
 console.log('OK: test/check.mjs');

@@ -47,6 +47,16 @@ Every value is text. A value the device or network can't provide is
 | `download_mbps` | Measured sustained download speed in Mbps | All (requires internet) |
 | `upload_mbps` | Measured sustained upload speed in Mbps | All (requires internet) |
 | `capture_count` | How many times this field has been measured since it was last cleared | All |
+| `capture_trigger` | `tap` (enumerator pressed the button) or `auto` (`auto='true'`) | All |
+| `ping_loaded_down_ms`, `ping_loaded_up_ms` | Ping measured while the download / upload runs (median). Much higher than `ping_ms` means the link slows badly when busy ("bufferbloat"), which is what makes calls and syncing fail | All (requires internet) |
+| `dns_ms` | Time to look up the test server's name. `0` means it was cached | All (requires internet) |
+| `connect_ms` | Time to open the connection, including `tls_ms` | All (requires internet) |
+| `tls_ms` | Time for the encryption handshake | All (requires internet) |
+| `http_protocol` | HTTP version used with the test server, e.g. `http/1.1`, `http/2`, `http/3` | All (requires internet) |
+| `tls_version` | TLS version, e.g. `TLSv1.3` | All (requires internet) |
+| `captive_portal` | `no`, `likely` (HTTPS failed but plain HTTP got an answer: usually a Wi-Fi login page), `offline` or `unknown` | All |
+| `reach` | Each `targets` server and how long a request to it took in ms, or `fail`, e.g. `example.org=310 other.org=fail`. `skipped` without `targets` | All |
+| `reach_ok` | Servers reached out of those tried, e.g. `1/2` | All |
 
 With `repeats` above 1, `ping_ms`, `jitter_ms`, `ping_loss_pct`,
 `download_mbps` and `upload_mbps` are the median of the runs.
@@ -66,6 +76,10 @@ details for checking test quality:
 | `trace_country` | Country of the device's public IP address, as seen by Cloudflare |
 | `repeats`, `ping_runs`, `download_runs`, `upload_runs` | Number of runs, and each run's value (space-separated) |
 | `webview_version` | Browser engine version, e.g. `Chrome 120.0.6099.230`, to explain missing fields |
+| `ping_loaded_down_n`, `ping_loaded_up_n` | Number of ping probes behind each loaded latency (last run) |
+| `connection_reused` | `true` if the connection was already open, so `dns_ms`, `connect_ms` and `tls_ms` are 0 and say nothing about the network |
+| `next_hop_protocol` | Protocol reported by the browser for the first request (`http/1.1`, `h2`, `h3`) |
+| `portal_http` | Result of the plain-HTTP captive-portal check: `not_needed` (HTTPS worked), `answered` or `failed` |
 
 `download_error` and `upload_error` are one of `network_error` (request failed,
 e.g. blocked or offline), `http_<status>`, `timed_out`, `send_failed`,
@@ -146,6 +160,8 @@ custom-network-cell-info(speed_test='true', repeats='2')
 | `upload_bytes` | `"5000000"` | Maximum upload size per run, in bytes (data cap) |
 | `duration_ms` | `"8000"` | Maximum time for each of download and upload; on slow links the speed is computed from the data moved so far |
 | `isp_lookup` | `"false"` | Set `"true"` to look up the internet provider (`isp_*` fields, satellite flag) from the device's public IP address via ipinfo.io. Off by default because it sends the IP address to a third party |
+| `auto` | `"false"` | Set `"true"` to measure as soon as the field is first shown, without a tap. It never re-measures an existing answer (going back, resuming). Place the field at several points in a form to sample the connection across a visit |
+| `targets` | (none) | Up to 5 server URLs, space-separated, to check reachability, e.g. `targets='https://yourserver.surveycto.com https://dhis2.example.org'` |
 | `early_stop` | `"true"` | Stop a direction once at least 2 s has been measured and the last two samples agree within 10%. Saves data; set `"false"` to always use the full cap or duration |
 | `repeats` | `"1"` | Run the whole test 1–3 times and store the median. Multiplies time and data per capture |
 | `timeout_ms` | `"15000"` | Per-request timeout for the ping probes and provider lookup, in milliseconds |
@@ -160,6 +176,8 @@ Each capture makes requests from the device to these third-party services:
 | --- | --- | --- |
 | `speed.cloudflare.com` | Ping, download and upload test; server time and data centre | The device's public IP address, and test traffic |
 | `ipinfo.io` | Internet provider name, network number and country. **Only with `isp_lookup='true'`** | The device's public IP address |
+| `cp.cloudflare.com` | Captive-portal check over plain HTTP. **Only when the HTTPS test failed** | The device's public IP address |
+| Servers in `targets` | Reachability check (one request each). **Only when set by the form** | The device's public IP address |
 
 The public IP address is **not** stored in the answer or metadata. The stored
 values identify the provider and country, not the device or person.
@@ -204,9 +222,39 @@ values identify the provider and country, not the device or person.
 - **iOS and older Android WebViews** do not support `navigator.connection`, so
   `connection_type`, `effective_type`, `downlink_mbps`, `rtt_ms`, `save_data`
   and `network_changed` are `"unavailable"` there.
+- **Captive-portal detection is a heuristic.** `likely` means HTTPS failed
+  while plain HTTP answered, which is typical of a login page but also of a
+  firewall that blocks HTTPS. In web forms, browsers block plain HTTP from a
+  secure page, so the result there is `unknown`.
+- **Reachability measures a full request, not ping.** It includes name
+  lookup and connection set-up, and the server's response can't be read, so
+  it only shows whether the server answered and how long that took.
 - **Satellite detection relies on a list of provider network numbers.** A
   satellite service resold under another provider's network number is not
   detected.
+
+---
+
+## Sync delay (no plug-in needed)
+
+How long submissions take to reach the server is a passive measure of
+connectivity over the whole working day, available for every submission
+already collected. SurveyCTO exports include `SubmissionDate` (when the server
+received the submission). Add an `end` field (named `endtime` in the sample
+form) to record when the form was completed on the device, then:
+
+```text
+sync_delay = SubmissionDate - endtime
+```
+
+- Correct for a wrong device clock with the plug-in's `clock_offset_s`
+  (device minus server, in seconds): `sync_delay = SubmissionDate - (endtime - clock_offset_s)`.
+- The delay reflects sending habits as well as the network. Turn on automatic
+  sending in SurveyCTO Collect and tell enumerators not to hold forms back,
+  otherwise a long delay may only mean the form was sent at the end of the day.
+- Compare delays per facility, enumerator and day; a long delay together with
+  a good speed test points to intermittent connectivity rather than a slow
+  link.
 
 ---
 

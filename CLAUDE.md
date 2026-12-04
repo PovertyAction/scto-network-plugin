@@ -127,7 +127,7 @@ Feature-detect — fields are `"unavailable"` if `navigator.connection` is undef
 
 ### Phase 3 — Ping and speed test (measured), run `repeats` times
 
-Ping: warm-up request to `speed.cloudflare.com/cdn-cgi/trace` (opens the connection; `parseTrace()` keeps `colo`, `loc`, `ts` → `server_colo`, `trace_country`, `server_time`, `clock_offset_s`; ignores `ip`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples, `ping_loss_pct` = unanswered probes (`'unavailable'` if none answered). Metadata keeps `ping_samples`, `ping_method` (`resource`/`elapsed`), `ping_sent`, `ping_received`.
+Ping: warm-up request to `/__down?bytes=0` (opens the connection; the only endpoint with `Timing-Allow-Origin`, so `setupTimings()` reads `dns_ms`, `connect_ms`, `tls_ms`, `connection_reused`, `next_hop_protocol` from its Resource Timing entry), then `/cdn-cgi/trace` over the same connection (`parseTrace()` keeps `colo`, `loc`, `ts`, `http`, `tls` → `server_colo`, `trace_country`, `server_time`, `clock_offset_s`, `http_protocol`, `tls_version`; ignores `ip`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples, `ping_loss_pct` = unanswered probes (`'unavailable'` if none answered). Metadata keeps `ping_samples`, `ping_method` (`resource`/`elapsed`), `ping_sent`, `ping_received`.
 
 **Read Server-Timing from the response header** (`r.headers.get` / `xhr.getResponseHeader('server-timing')`; Cloudflare CORS-exposes it), not from Resource Timing `serverTiming`. On iOS Safari the Resource Timing entry wasn't usable when the response finished, so 1.4.0 got no upload timing at all ("too little data") on an iPhone.
 
@@ -138,7 +138,14 @@ Download (`/__down`) then upload (`/__up`), run **sequentially**, each as a seri
 - **Never estimate a sample** (e.g. total time minus ping RTT). If samples total under 150 ms → `insufficient_data`; if no data moved → `unavailable`.
 - Every chunk without a sample records a reason; the result carries the last one as `download_error` / `upload_error` in metadata (`none` on success) and the card shows it during capture, e.g. "too little data to measure (no server timing)". This is what makes a field screenshot diagnosable — keep it when changing failure paths.
 
-Speed test skipped if `speed_test='false'` (ping still runs). With `repeats` > 1 (max 3), answer values are medians (`medianField()`); metadata keeps each run in `ping_runs`, `download_runs`, `upload_runs` and the last run's bytes/ms/stop/error.
+Download and upload each run inside `pingDuring()`, which sends ping probes back to back (250 ms gap) while the transfer runs → `ping_loaded_down_ms`, `ping_loaded_up_ms` (median; probes that finish after the transfer are ignored).
+
+Speed test skipped if `speed_test='false'` (ping still runs; loaded pings `skipped`). With `repeats` > 1 (max 3), answer values are medians (`medianField()`); metadata keeps each run in `ping_runs`, `download_runs`, `upload_runs` and the last run's bytes/ms/stop/error.
+
+### After the runs — captive portal and reachability
+
+- Captive portal: only if HTTPS to the test server failed (no colo and no probe answered), `httpCheck()` fetches `http://cp.cloudflare.com/generate_204` with `mode: 'no-cors'` (no-cors requires `redirect: 'follow'`; the status is hidden, so any answer counts). `portalStatus()` → `no` / `likely` / `offline` / `unknown`. `likely` also shows a warning in `#status-msg`.
+- Reachability: `targets` parameter (≤ 5 http(s) URLs, space-separated, `parseTargets()`); one `no-cors` fetch each, timed → `reach` (`host=ms` or `host=fail`), `reach_ok` (`n/m`), `skipped` without targets.
 
 ### Phase 4 — Assemble and store
 
@@ -149,7 +156,9 @@ setAnswer(JSON.stringify({
   connection_type, effective_type, downlink_mbps, rtt_ms,
   ping_ms, jitter_ms, server_colo, download_mbps, upload_mbps,
   isp_name, isp_asn, isp_country, isp_is_satellite, ping_loss_pct,
-  server_time, clock_offset_s, network_changed, save_data, capture_count
+  server_time, clock_offset_s, network_changed, save_data, capture_count,
+  capture_trigger, ping_loaded_down_ms, ping_loaded_up_ms, dns_ms, connect_ms,
+  tls_ms, http_protocol, tls_version, captive_portal, reach, reach_ok
 }));
 // setMetaData(): ping diag + last run's speed details + trace_country,
 // webview_version, repeats, *_runs, then the answer fields (answer wins)
@@ -158,6 +167,8 @@ setAnswer(JSON.stringify({
 Keep existing answer keys and their meaning — downstream forms extract them by name. Add new keys at the end. `capture_count` is read from the previous `getMetaData()` and reset by `clearAnswer()` (which clears metadata).
 
 On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and populate `#results-card` immediately (resume/read-only restore). Answers from older versions lack the new keys; the card shows "—" for them.
+
+Automatic capture: with `auto='true'`, `capture('auto')` runs at script load only if the field is editable (`#btn-capture` exists) and `CURRENT_ANSWER` is empty. This is the one deliberate exception to "never call `setAnswer` on initial load" — the form designer opted in, and the answer is a real measurement, not a default. It must never re-measure an existing answer.
 
 Pure helpers are exposed on `window.__nci` only when `window.__NCI_TEST__` is set; `test/check.mjs` loads `script.js` in a Node `vm` and unit-tests them. Add an assert there when adding a helper.
 
@@ -170,6 +181,8 @@ Pure helpers are exposed on `window.__nci` only when `window.__NCI_TEST__` is se
 | `upload_bytes` | `"5000000"` | Max upload bytes per run (data cap) |
 | `duration_ms` | `"8000"` | Max time per direction; partial transfer still yields a speed |
 | `isp_lookup` | `"false"` | `"true"` looks up the ISP via ipinfo.io (sends the IP address) |
+| `auto` | `"false"` | `"true"` measures on first display when there is no answer yet |
+| `targets` | (none) | ≤ 5 space-separated URLs for the reachability check |
 | `early_stop` | `"true"` | Stop a direction once results are stable (`isStable()`) |
 | `repeats` | `"1"` | Run the test 1–3 times; answer stores medians |
 | `timeout_ms` | `"15000"` | Per-request timeout for ping probes and ISP lookup |
@@ -185,7 +198,7 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 1. **No subdirectories in the zip.** `just build-plugin` stores the four files by name only.
 2. **No external dependencies.** No CDN links in runtime code. Plug-in must work offline (speed test degrades gracefully).
 3. **`clearAnswer()` must always be defined** as a global in `script.js`.
-4. **Never call `setAnswer` on initial load** when `CURRENT_ANSWER` is empty.
+4. **Never call `setAnswer` on initial load** when `CURRENT_ANSWER` is empty — except a completed measurement with `auto='true'` (see Automatic capture).
 5. **Platform detection via document class**, not user-agent: `document.documentElement.classList.contains('android-collect')`.
 6. **Triple braces for `{{{LABEL}}}` and `{{{HINT}}}`** in `template.html` — double braces HTML-escape them.
 7. **Bump `manifest.json` → `version`** on every build that will be re-uploaded. Devices cache plug-in assets aggressively.
