@@ -49,12 +49,12 @@ Every value is text. A value the device or network can't provide is
 | `capture_count` | How many times this field has been measured since it was last cleared | All |
 | `capture_trigger` | `tap` (enumerator pressed the button) or `auto` (`auto='true'`) | All |
 | `ping_loaded_down_ms`, `ping_loaded_up_ms` | Ping measured while the download / upload runs (median). Much higher than `ping_ms` means the link slows badly when busy ("bufferbloat"), which is what makes calls and syncing fail | All (requires internet) |
-| `dns_ms` | Time to look up the test server's name. `0` means it was cached | All (requires internet) |
+| `dns_ms` | Time to look up the test server's name. `0` means it was cached; `reused` (also in `connect_ms`, `tls_ms`) means the connection was already open, so nothing was measured | All (requires internet) |
 | `connect_ms` | Time to open the connection, including `tls_ms` | All (requires internet) |
 | `tls_ms` | Time for the encryption handshake | All (requires internet) |
 | `http_protocol` | HTTP version used with the test server, e.g. `http/1.1`, `http/2`, `http/3` | All (requires internet) |
 | `tls_version` | TLS version, e.g. `TLSv1.3` | All (requires internet) |
-| `captive_portal` | `no`, `likely` (HTTPS failed but plain HTTP got an answer: usually a Wi-Fi login page), `offline` or `unknown` | All |
+| `captive_portal` | `no`, `likely` (HTTPS failed everywhere but plain HTTP got an answer: usually a Wi-Fi login page), `offline` or `unknown`. `no` also when only the test server is blocked | All |
 | `reach` | Each `targets` server and how long a request to it took in ms, or `fail`, e.g. `example.org=310 other.org=fail`. `skipped` without `targets` | All |
 | `reach_ok` | Servers reached out of those tried, e.g. `1/2` | All |
 
@@ -72,14 +72,13 @@ details for checking test quality:
 | `download_stop`, `upload_stop` | Why each direction ended: `stable` (results settled, stopped early), `cap` (byte cap reached), `time` (`duration_ms` used up), `error` or `skipped` |
 | `download_error`, `upload_error` | Why a speed is missing (see below), `none` when measured |
 | `ping_samples`, `ping_method` | Each ping probe in ms, and how probes were timed (`resource` or `elapsed`) |
-| `ping_sent`, `ping_received` | Ping probes sent and answered |
+| `ping_received` | Ping probes answered (of 10 sent) |
 | `trace_country` | Country of the device's public IP address, as seen by Cloudflare |
 | `repeats`, `ping_runs`, `download_runs`, `upload_runs` | Number of runs, and each run's value (space-separated) |
 | `webview_version` | Browser engine version, e.g. `Chrome 120.0.6099.230`, to explain missing fields |
 | `ping_loaded_down_n`, `ping_loaded_up_n` | Number of ping probes behind each loaded latency (last run) |
-| `connection_reused` | `true` if the connection was already open, so `dns_ms`, `connect_ms` and `tls_ms` are 0 and say nothing about the network |
-| `next_hop_protocol` | Protocol reported by the browser for the first request (`http/1.1`, `h2`, `h3`) |
-| `portal_http` | Result of the plain-HTTP captive-portal check: `not_needed` (HTTPS worked), `answered` or `failed` |
+| `connection_reused` | `true` if the connection was already open, so `dns_ms`, `connect_ms` and `tls_ms` are `reused` |
+| `portal_http`, `portal_https` | Results of the plain-HTTP and HTTPS captive-portal checks: `not_needed` (the test server answered over HTTPS), `answered` or `failed` |
 
 `download_error` and `upload_error` are one of `network_error` (request failed,
 e.g. blocked or offline), `http_<status>`, `timed_out`, `send_failed`,
@@ -139,6 +138,11 @@ the `com.ipa.networkinfo.GET_SIM_INFO` intent. It needs the
 time. Without the app, the operator fields are `unavailable`, or the
 internet provider if `isp_lookup='true'` (`operator_source = ip`).
 
+**Upgrading from 1.4.x:** the IP lookup used to fill the operator fields by
+default. Since 1.5.0 it is opt-in, so on web, iOS and Android without the
+companion app the `sim_*` fields are `unavailable` unless the form sets
+`isp_lookup='true'`.
+
 Build it with `just build-companion-apk` or from the `Build APK` GitHub Action.
 Only an unsigned debug APK is built at present, so install it by sideloading
 or through your device management tool.
@@ -176,7 +180,7 @@ Each capture makes requests from the device to these third-party services:
 | --- | --- | --- |
 | `speed.cloudflare.com` | Ping, download and upload test; server time and data centre | The device's public IP address, and test traffic |
 | `ipinfo.io` | Internet provider name, network number and country. **Only with `isp_lookup='true'`** | The device's public IP address |
-| `cp.cloudflare.com` | Captive-portal check over plain HTTP. **Only when the HTTPS test failed** | The device's public IP address |
+| `cp.cloudflare.com` | Captive-portal check over plain HTTP and HTTPS. **Only when the HTTPS test failed** | The device's public IP address |
 | Servers in `targets` | Reachability check (one request each). **Only when set by the form** | The device's public IP address |
 
 The public IP address is **not** stored in the answer or metadata. The stored
@@ -223,8 +227,8 @@ values identify the provider and country, not the device or person.
   `connection_type`, `effective_type`, `downlink_mbps`, `rtt_ms`, `save_data`
   and `network_changed` are `"unavailable"` there.
 - **Captive-portal detection is a heuristic.** `likely` means HTTPS failed
-  while plain HTTP answered, which is typical of a login page but also of a
-  firewall that blocks HTTPS. In web forms, browsers block plain HTTP from a
+  (to the test server and to `cp.cloudflare.com`) while plain HTTP answered,
+  which is typical of a login page but also of a firewall that blocks all HTTPS. In web forms, browsers block plain HTTP from a
   secure page, so the result there is `unknown`.
 - **Reachability measures a full request, not ping.** It includes name
   lookup and connection set-up, and the server's response can't be read, so

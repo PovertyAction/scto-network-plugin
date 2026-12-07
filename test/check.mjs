@@ -31,6 +31,27 @@ class FakeXhr {
     clock.now += 10; this.onprogress({ loaded: 2000 });
   }
 }
+// Fake timers: once the current synchronous work is done, the earliest due
+// timer fires with the clock moved to its due time; cleared timers never fire.
+const timers = [];
+let timerId = 0;
+function setTimeout(fn, ms) {
+  const id = ++timerId;
+  timers.push({ id, due: clock.now + (ms || 0), fn });
+  Promise.resolve().then(runNextTimer);
+  return id;
+}
+function clearTimeout(id) {
+  const i = timers.findIndex((x) => x.id === id);
+  if (i >= 0) timers.splice(i, 1);
+}
+function runNextTimer() {
+  if (!timers.length) return;
+  timers.sort((a, b) => a.due - b.due);
+  const next = timers.shift();
+  clock.now = Math.max(clock.now, next.due);
+  next.fn();
+}
 const window = { __NCI_TEST__: true };
 const ctx = vm.createContext({
   window,
@@ -40,11 +61,11 @@ const ctx = vm.createContext({
   },
   navigator: {},
   performance: { now: () => clock.now },
-  // Fake timer: fires once the current synchronous work is done, with the
-  // clock moved to its due time
-  setTimeout: (fn, ms) => { const due = clock.now + ms; Promise.resolve().then(() => { clock.now = due; fn(); }); },
-  clearTimeout: () => {},
+  setTimeout,
+  clearTimeout,
   XMLHttpRequest: FakeXhr,
+  AbortController,
+  URL,
   fieldProperties: { CURRENT_ANSWER: '' },
   getPluginParameter: () => null,
   setAnswer: () => {},
@@ -101,10 +122,13 @@ assert.equal(t.isStable([{ bytes: 1e6, ms: 1000 }, { bytes: 1.5e6, ms: 1000 }]),
 assert.equal(t.isStable([{ bytes: 1e6, ms: 900 }, { bytes: 1e6, ms: 900 }]), false);
 assert.equal(t.isStable([{ bytes: 1e6, ms: 3000 }]), false);
 
-// medianField: median of numbers; status string when none are numeric
+// medianField: median when most runs are numeric; else a status string
 assert.equal(t.medianField(['10.00', '30.00', '20.00'], 2), '20.00');
 assert.equal(t.medianField(['40', 'unavailable', '60'], 0), '50');
+assert.equal(t.medianField(['40', 'unavailable', 'unavailable'], 0), 'unavailable');
+assert.equal(t.medianField(['insufficient_data', '0.40', 'unavailable'], 2), 'unavailable');
 assert.equal(t.medianField(['insufficient_data', 'unavailable'], 2), 'unavailable');
+assert.equal(t.medianField(['7'], 0), '7');
 
 // ISP: parse ipinfo.io, satellite flag from ASN; SIM fallback only from a real lookup
 const sat = t.parseIsp({ country: 'NG', org: 'AS14593 Space Exploration Technologies Corporation', ip: '203.0.113.9' });
@@ -117,6 +141,15 @@ assert.equal(t.simFromIsp(sat).sim_operator_id, 'AS14593');
 assert.equal(t.simFromIsp(noIsp).operator_source, 'unavailable');
 const skipped = { isp_country: 'skipped', isp_name: 'skipped', isp_asn: 'skipped', isp_is_satellite: 'skipped' };
 assert.deepEqual({ ...t.simFromIsp(skipped) }, { sim_country: 'unavailable', sim_operator: 'unavailable', sim_operator_id: 'unavailable', operator_source: 'unavailable' });
+// a lookup that found only the country keeps it
+const countryOnly = t.parseIsp({ country: 'NG' });
+assert.deepEqual({ ...t.simFromIsp(countryOnly) }, { sim_country: 'NG', sim_operator: 'unavailable', sim_operator_id: 'unavailable', operator_source: 'ip' });
+
+// fmtIsp
+assert.equal(t.fmtIsp('skipped', 'skipped'), 'not looked up');
+assert.equal(t.fmtIsp('unavailable', 'unavailable'), 'unavailable');
+assert.equal(t.fmtIsp('Starlink', 'true'), 'Starlink (satellite)');
+assert.equal(t.fmtIsp('MTN Nigeria', 'false'), 'MTN Nigeria');
 
 // webviewVersion
 assert.equal(t.webviewVersion('Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Version/4.0 Chrome/120.0.6099.230 Mobile Safari/537.36'), 'Chrome 120.0.6099.230');
@@ -128,6 +161,35 @@ assert.equal(t.webviewVersion(''), 'unavailable');
 const dl = await t.runThroughput(false, 10e6, 8000, true);
 assert.equal(dl.download_stop, 'time');
 
+// runThroughput on a slow link: after the warm-up, the rate-fitted chunk
+// would be under MIN_CHUNK (10 kB); it still sends one instead of stopping
+// with most of the budget left
+const sizes = [];
+let warmed = false;
+ctx.XMLHttpRequest = class extends FakeXhr {
+  open(method, url) { sizes.push(Number(/bytes=(\d+)/.exec(url)[1])); }
+  send() {
+    // 1.5 bytes/ms: first progress after 10 ms, then 10 kB over 6.7 s
+    clock.now += 10; this.onprogress({ loaded: 1 });
+    clock.now += 6667; this.onprogress({ loaded: 10001 });
+    this.response = { byteLength: 10001 }; this.status = 200; this.onload();
+  }
+};
+const slow = await t.runThroughput(false, 10e6, 8000, false, () => { warmed = true; });
+assert.ok(sizes.length >= 2, 'slow link must send a chunk after the warm-up');
+assert.equal(sizes[1], 10000);
+assert.ok(warmed, 'onWarm must be called after the warm-up chunk');
+assert.equal(slow.download_stop, 'time');
+ctx.XMLHttpRequest = FakeXhr;
+
+// pingDuring: stops probing when the transfer fails, and rethrows
+let probes = 0;
+ctx.fetch = () => { probes++; return Promise.reject(new Error('offline')); };
+await assert.rejects(t.pingDuring(() => Promise.reject(new Error('boom')), 1000, 'x'), /boom/);
+const before = probes;
+for (let i = 0; i < 20; i++) await new Promise((r) => globalThis.setTimeout(r, 0));
+assert.ok(probes <= before + 1, 'loaded pings must stop after a failed transfer');
+
 // parseTrace: protocol details
 const tr2 = t.parseTrace('colo=LOS\nhttp=http/3\ntls=TLSv1.3\n', 0);
 assert.equal(tr2.http_protocol, 'http/3');
@@ -135,18 +197,27 @@ assert.equal(tr2.tls_version, 'TLSv1.3');
 
 // setupTimings: new connection, reused connection, no detailed timing
 const fresh = t.setupTimings({ requestStart: 300, domainLookupStart: 10, domainLookupEnd: 60, connectStart: 60, secureConnectionStart: 140, connectEnd: 280, nextHopProtocol: 'h2' });
-assert.deepEqual({ ...fresh }, { dns_ms: '50', connect_ms: '220', tls_ms: '140', connection_reused: 'false', next_hop_protocol: 'h2' });
+assert.deepEqual({ ...fresh }, { dns_ms: '50', connect_ms: '220', tls_ms: '140', connection_reused: 'false' });
 const reused = t.setupTimings({ requestStart: 5, domainLookupStart: 5, domainLookupEnd: 5, connectStart: 5, secureConnectionStart: 0, connectEnd: 5, nextHopProtocol: 'h2' });
-assert.equal(reused.connection_reused, 'true');
-assert.equal(reused.tls_ms, '0');
+assert.deepEqual({ ...reused }, { dns_ms: 'reused', connect_ms: 'reused', tls_ms: 'reused', connection_reused: 'true' });
 assert.equal(t.setupTimings({ requestStart: 0 }).dns_ms, 'unavailable');
 assert.equal(t.setupTimings(null).connect_ms, 'unavailable');
 
-// portalStatus
-assert.equal(t.portalStatus(true, true, 'not_needed'), 'no');
-assert.equal(t.portalStatus(false, false, 'failed'), 'offline');
-assert.equal(t.portalStatus(false, true, 'answered'), 'likely');
-assert.equal(t.portalStatus(false, true, 'failed'), 'unknown');
+// portalStatus(online, http, https)
+assert.equal(t.portalStatus(true, 'not_needed', 'not_needed'), 'no');
+assert.equal(t.portalStatus(true, 'answered', 'answered'), 'no');      // only the speed host blocked
+assert.equal(t.portalStatus(false, 'failed', 'failed'), 'offline');
+assert.equal(t.portalStatus(true, 'answered', 'failed'), 'likely');
+assert.equal(t.portalStatus(true, 'failed', 'failed'), 'unknown');
+
+// httpsFailed: no trace and no probe answered
+assert.equal(t.httpsFailed({ trace: { server_colo: 'unavailable' }, diag: { ping_received: '0' } }), true);
+assert.equal(t.httpsFailed({ trace: { server_colo: 'unavailable' }, diag: { ping_received: '3' } }), false);
+assert.equal(t.httpsFailed({ trace: { server_colo: 'LOS' }, diag: { ping_received: '0' } }), false);
+
+// hostOf: never keeps user:password@
+assert.equal(t.hostOf('https://api:secret@server.example.org/health'), 'server.example.org');
+assert.equal(t.hostOf('http://example.org:8080/x?y'), 'example.org:8080');
 
 // targets and reachability
 assert.deepEqual([...t.parseTargets('https://a.org  http://b.org/x ftp://c.org notaurl https://d.org https://e.org https://f.org https://g.org')],

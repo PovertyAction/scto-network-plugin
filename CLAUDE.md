@@ -112,7 +112,7 @@ Triggered when enumerator taps `#btn-capture`. Phases, in code order:
 
 ### Phase 1 — SIM operator and internet provider (in parallel)
 
-- SIM: Android Collect only (`document.documentElement.classList.contains('android-collect')`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`). `readSim()` resolves to the SIM fields or null.
+- SIM: Android Collect only (`document.documentElement.classList.contains('android-collect')`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`). `readSim(timeoutMs)` resolves to the SIM fields or null (also after `timeoutMs`, in case the host never calls back).
 - ISP: **opt-in** (`isp_lookup='true'`, default off — it sends the IP address to a third party). `collectIspInfo` calls ipinfo.io only → `isp_name`, `isp_asn`, `isp_country`, `isp_is_satellite` (ASN in `SATELLITE_ASNS`, holder names checked in RIPEstat). Off → all `skipped`. Never store the IP address. Don't add other IP lookup services (ipapi.co's free tier is not for production use).
 - If the SIM can't be read, `simFromIsp()` fills the `sim_*` fields from the ISP (`operator_source = 'ip'`) when a lookup succeeded, else `unavailable`; with the SIM, `'sim'`.
 
@@ -127,7 +127,7 @@ Feature-detect — fields are `"unavailable"` if `navigator.connection` is undef
 
 ### Phase 3 — Ping and speed test (measured), run `repeats` times
 
-Ping: warm-up request to `/__down?bytes=0` (opens the connection; the only endpoint with `Timing-Allow-Origin`, so `setupTimings()` reads `dns_ms`, `connect_ms`, `tls_ms`, `connection_reused`, `next_hop_protocol` from its Resource Timing entry), then `/cdn-cgi/trace` over the same connection (`parseTrace()` keeps `colo`, `loc`, `ts`, `http`, `tls` → `server_colo`, `trace_country`, `server_time`, `clock_offset_s`, `http_protocol`, `tls_version`; ignores `ip`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples, `ping_loss_pct` = unanswered probes (`'unavailable'` if none answered). Metadata keeps `ping_samples`, `ping_method` (`resource`/`elapsed`), `ping_sent`, `ping_received`.
+Ping: warm-up request to `/__down?bytes=0` (opens the connection; the only endpoint with `Timing-Allow-Origin`, so `setupTimings()` reads `dns_ms`, `connect_ms`, `tls_ms`, `connection_reused` from its Resource Timing entry; set-up times are `'reused'` when the connection was already open), then `/cdn-cgi/trace` over the same connection (each with its own `timeout_ms`, via `timed()`; `parseTrace()` keeps `colo`, `loc`, `ts`, `http`, `tls` → `server_colo`, `trace_country`, `server_time`, `clock_offset_s`, `http_protocol`, `tls_version`; ignores `ip`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples, `ping_loss_pct` = unanswered probes (`'unavailable'` if none answered). Metadata keeps `ping_samples`, `ping_method` (`resource`/`elapsed`), `ping_received`.
 
 **Read Server-Timing from the response header** (`r.headers.get` / `xhr.getResponseHeader('server-timing')`; Cloudflare CORS-exposes it), not from Resource Timing `serverTiming`. On iOS Safari the Resource Timing entry wasn't usable when the response finished, so 1.4.0 got no upload timing at all ("too little data") on an iPhone.
 
@@ -140,12 +140,12 @@ Download (`/__down`) then upload (`/__up`), run **sequentially**, each as a seri
 
 Download and upload each run inside `pingDuring()`, which sends ping probes back to back (250 ms gap) while the transfer runs → `ping_loaded_down_ms`, `ping_loaded_up_ms` (median; probes that finish after the transfer are ignored).
 
-Speed test skipped if `speed_test='false'` (ping still runs; loaded pings `skipped`). With `repeats` > 1 (max 3), answer values are medians (`medianField()`); metadata keeps each run in `ping_runs`, `download_runs`, `upload_runs` and the last run's bytes/ms/stop/error.
+Speed test skipped if `speed_test='false'` (ping still runs; loaded pings `skipped`). With `repeats` > 1 (max 3), answer values are medians (`medianField()`: median only when most runs gave a number, else the status string, so failed runs aren't hidden); trace and set-up fields come from the first run whose trace succeeded. Further runs are skipped when a run got no answer at all over HTTPS (`httpsFailed()`). Metadata keeps each run in `ping_runs`, `download_runs`, `upload_runs` and the last run's bytes/ms/stop/error.
 
 ### After the runs — captive portal and reachability
 
-- Captive portal: only if HTTPS to the test server failed (no colo and no probe answered), `httpCheck()` fetches `http://cp.cloudflare.com/generate_204` with `mode: 'no-cors'` (no-cors requires `redirect: 'follow'`; the status is hidden, so any answer counts). `portalStatus()` → `no` / `likely` / `offline` / `unknown`. `likely` also shows a warning in `#status-msg`.
-- Reachability: `targets` parameter (≤ 5 http(s) URLs, space-separated, `parseTargets()`); one `no-cors` fetch each, timed → `reach` (`host=ms` or `host=fail`), `reach_ok` (`n/m`), `skipped` without targets.
+- Captive portal: only if HTTPS to the test server failed (`httpsFailed()`: no colo and no probe answered), `httpCheck()` fetches `cp.cloudflare.com/generate_204` over both plain HTTP and HTTPS with `mode: 'no-cors'` (no-cors requires `redirect: 'follow'`; the status is hidden, so any answer counts). `portalStatus(online, http, https)` → `no` (HTTPS works elsewhere, so only the test server is blocked) / `likely` (HTTP answers, HTTPS doesn't) / `offline` / `unknown`. `likely` also shows a warning in `#status-msg`. Metadata: `portal_http`, `portal_https`.
+- Reachability: `targets` parameter (≤ 5 http(s) URLs, space-separated, `parseTargets()`); one `no-cors` fetch each, timed → `reach` (`host=ms` or `host=fail`; `hostOf()` uses `URL.host`, so `user:password@` is never stored), `reach_ok` (`n/m`), `skipped` without targets.
 
 ### Phase 4 — Assemble and store
 
