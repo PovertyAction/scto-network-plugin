@@ -166,3 +166,6 @@ cython_debug/
 
 # Local planning notes
 plans/
+
+# Playwright MCP output
+.playwright-mcp/
