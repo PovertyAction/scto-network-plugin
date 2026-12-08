@@ -15,5 +15,5 @@ dev = [
 
 [tool.codespell]
 builtin = "clear,rare,informal,usage,code,names"
-ignore-words-list = "ipa,lite,dur"
+ignore-words-list = "ipa,lite,dur,stdio"
 skip = "uv.lock,.claude/skills/*"
