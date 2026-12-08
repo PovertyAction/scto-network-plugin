@@ -22,7 +22,7 @@ Every value is text. A value the device or network can't provide is
 | Field | Description | Platform availability |
 | --- | --- | --- |
 | `timestamp` | ISO 8601 capture time (device clock) | All |
-| `plugin_version` | Plug-in version that took the measurement. Results from before 1.4.0 used a different method and are not directly comparable | All |
+| `plugin_version` | Plug-in version that took the measurement. Results from before 1.4.0 used a different method and are not directly comparable. See the [changelog](CHANGELOG.md) for what each version changed | All |
 | `platform` | `android`, `ios`, `web` or `unknown` | All |
 | `operator_source` | Where the `sim_*` fields came from: `sim` (companion app), `ip` (the internet provider, when the SIM can't be read and `isp_lookup='true'`) or `unavailable` | All |
 | `sim_country` | SIM country (`sim`) or provider country code (`ip`) | All |
