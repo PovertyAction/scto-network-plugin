@@ -112,7 +112,7 @@ Triggered when enumerator taps `#btn-capture`. Phases, in code order:
 
 ### Phase 1 — SIM operator and internet provider (in parallel)
 
-- SIM: Android Collect only (`document.documentElement.classList.contains('android-collect')`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`). `readSim(timeoutMs)` resolves to the SIM fields or null (also after `timeoutMs`, in case the host never calls back).
+- SIM: Android Collect only (`document.documentElement.classList.contains('android-collect')`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`). `readSim(cancel)` resolves to the SIM fields or null (also after `SIM_TIMEOUT_MS` = 30 s, in case the host never calls back; not `timeout_ms`, which is a network timeout and can be shorter than the companion app's first launch).
 - ISP: **opt-in** (`isp_lookup='true'`, default off — it sends the IP address to a third party). `collectIspInfo` calls ipinfo.io only → `isp_name`, `isp_asn`, `isp_country`, `isp_is_satellite` (ASN in `SATELLITE_ASNS`, holder names checked in RIPEstat). Off → all `skipped`. Never store the IP address. Don't add other IP lookup services (ipapi.co's free tier is not for production use).
 - If the SIM can't be read, `simFromIsp()` fills the `sim_*` fields from the ISP (`operator_source = 'ip'`) when a lookup succeeded, else `unavailable`; with the SIM, `'sim'`.
 
@@ -127,7 +127,7 @@ Feature-detect — fields are `"unavailable"` if `navigator.connection` is undef
 
 ### Phase 3 — Ping and speed test (measured), run `repeats` times
 
-Ping: warm-up request to `/__down?bytes=0` (opens the connection; the only endpoint with `Timing-Allow-Origin`, so `setupTimings()` reads `dns_ms`, `connect_ms`, `tls_ms`, `connection_reused` from its Resource Timing entry; set-up times are `'reused'` when the connection was already open), then `/cdn-cgi/trace` over the same connection (each with its own `timeout_ms`, via `timed()`; `parseTrace()` keeps `colo`, `loc`, `ts`, `http`, `tls` → `server_colo`, `trace_country`, `server_time`, `clock_offset_s`, `http_protocol`, `tls_version`; ignores `ip`), then 10 probes to `/__down?bytes=0`. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples, `ping_loss_pct` = unanswered probes (`'unavailable'` if none answered). Metadata keeps `ping_samples`, `ping_method` (`resource`/`elapsed`), `ping_received`.
+Ping: warm-up request to `/__down?bytes=0` (opens the connection; the only endpoint with `Timing-Allow-Origin`, so `setupTimings()` reads `dns_ms`, `connect_ms`, `tls_ms`, `connection_reused` from its Resource Timing entry; set-up times are `'reused'` when the connection was already open), then `/cdn-cgi/trace` over the same connection (each with its own `timeout_ms`, via `timed()`; `parseTrace()` keeps `colo`, `loc`, `ts`, `http`, `tls` → `server_colo`, `trace_country`, `server_time`, `clock_offset_s`, `http_protocol`, `tls_version`; ignores `ip`), then 10 probes to `/__down?bytes=0`. If neither the warm-up nor the trace got an answer, the probes are skipped, and `capture()` skips download and upload too (`UNREACHABLE`: speeds `unavailable`, `*_error` = `server_unreachable`) — otherwise a network that hangs HTTPS took ~3 minutes to reach the captive-portal check. `setupTimings()` is called after the probes, not right after the warm-up: on iOS the Resource Timing entry isn't ready when the response finishes. Each probe = Resource Timing `responseStart - requestStart` (or elapsed time if the entry isn't available) minus Server-Timing `cfSpeedEdge` + `cfSpeedWorker` (Cloudflare processing, ~25 ms to >100 ms; leaving it in inflated ping and jitter). `ping_ms` = median, `jitter_ms` = mean absolute difference of consecutive samples, `ping_loss_pct` = unanswered probes (`'unavailable'` if none answered). Metadata keeps `ping_samples`, `ping_method` (`resource`/`elapsed`), `ping_received`.
 
 **Read Server-Timing from the response header** (`r.headers.get` / `xhr.getResponseHeader('server-timing')`; Cloudflare CORS-exposes it), not from Resource Timing `serverTiming`. On iOS Safari the Resource Timing entry wasn't usable when the response finished, so 1.4.0 got no upload timing at all ("too little data") on an iPhone.
 
@@ -138,14 +138,18 @@ Download (`/__down`) then upload (`/__up`), run **sequentially**, each as a seri
 - **Never estimate a sample** (e.g. total time minus ping RTT). If samples total under 150 ms → `insufficient_data`; if no data moved → `unavailable`.
 - Every chunk without a sample records a reason; the result carries the last one as `download_error` / `upload_error` in metadata (`none` on success) and the card shows it during capture, e.g. "too little data to measure (no server timing)". This is what makes a field screenshot diagnosable — keep it when changing failure paths.
 
-Download and upload each run inside `pingDuring()`, which sends ping probes back to back (250 ms gap) while the transfer runs → `ping_loaded_down_ms`, `ping_loaded_up_ms` (median; probes that finish after the transfer are ignored).
+Download and upload each run inside `pingDuring()`, which sends ping probes back to back (250 ms gap) while the transfer runs → `ping_loaded_down_ms`, `ping_loaded_up_ms` (median; probes that finish after the transfer are ignored). Metadata keeps `ping_loaded_*_n` and `ping_loaded_*_method`. Probes sent during the warm-up chunk don't count; over HTTP/1.1 those are the ones that open the second connection.
 
-Speed test skipped if `speed_test='false'` (ping still runs; loaded pings `skipped`). With `repeats` > 1 (max 3), answer values are medians (`medianField()`: median only when most runs gave a number, else the status string, so failed runs aren't hidden); trace and set-up fields come from the first run whose trace succeeded. Further runs are skipped when a run got no answer at all over HTTPS (`httpsFailed()`). Metadata keeps each run in `ping_runs`, `download_runs`, `upload_runs` and the last run's bytes/ms/stop/error.
+Speed test skipped if `speed_test='false'` (ping still runs; loaded pings `skipped`). With `repeats` > 1 (max 3), answer values are medians (`medianField()`: median only when most runs gave a number, else the status string, so failed runs aren't hidden); trace and set-up fields come from the first run whose trace succeeded. Further runs are skipped only when the **first** run got no answer at all over HTTPS (`moreRuns()`, `httpsFailed()`); stopping after a later failed run would leave `[number, 'unavailable']`, a tie that `medianField()` reports as a failure. Metadata keeps each run in `ping_runs`, `download_runs`, `upload_runs` and the last run's bytes/ms/stop/error.
 
 ### After the runs — captive portal and reachability
 
 - Captive portal: only if HTTPS to the test server failed (`httpsFailed()`: no colo and no probe answered), `httpCheck()` fetches `cp.cloudflare.com/generate_204` over both plain HTTP and HTTPS with `mode: 'no-cors'` (no-cors requires `redirect: 'follow'`; the status is hidden, so any answer counts). `portalStatus(online, http, https)` → `no` (HTTPS works elsewhere, so only the test server is blocked) / `likely` (HTTP answers, HTTPS doesn't) / `offline` / `unknown`. `likely` also shows a warning in `#status-msg`. Metadata: `portal_http`, `portal_https`.
-- Reachability: `targets` parameter (≤ 5 http(s) URLs, space-separated, `parseTargets()`); one `no-cors` fetch each, timed → `reach` (`host=ms` or `host=fail`; `hostOf()` uses `URL.host`, so `user:password@` is never stored), `reach_ok` (`n/m`), `skipped` without targets.
+- Reachability: `targets` parameter (≤ 5 http(s) URLs, separated by spaces or commas, `parseTargets()`: credentials are stripped because `fetch` refuses URLs that carry them; an entry that isn't an http(s) URL becomes `invalid` → `invalid=fail`, so a form mistake is visible); one `no-cors` fetch each, timed → `reach` (`host=ms` or `host=fail`; `hostOf()` uses `URL.host`, so `user:password@` is never stored), `reach_ok` (`n/m`), `skipped` without targets. Any answer counts (the status is hidden), so `reachResults()` marks plain `http://` targets as `fail` when `captive_portal` is `likely` (the login page answered, not the server).
+
+### Cancelling a capture
+
+`capture()` creates an `AbortController` (`captureAbort`) and passes its signal (`cancel`) to every request helper (`timed()`, `probePingOnce`, `measureChunk`, `readSim`, …). `clearAnswer()` aborts it: requests in flight stop, later ones fail without being sent, and the capture writes nothing (`cancel.aborted` checks). Pass `cancel` on when adding a request, or a cleared capture keeps using mobile data and skews the next one. `timed()` also aborts its own signal as soon as `fn` settles, so a `no-cors` response body nobody reads (`httpCheck`, `reachOne`) stops downloading; inside `fn`, read everything needed before resolving.
 
 ### Phase 4 — Assemble and store
 
@@ -168,7 +172,7 @@ Keep existing answer keys and their meaning — downstream forms extract them by
 
 On script load: if `fieldProperties.CURRENT_ANSWER` is non-empty, parse and populate `#results-card` immediately (resume/read-only restore). Answers from older versions lack the new keys; the card shows "—" for them.
 
-Automatic capture: with `auto='true'`, `capture('auto')` runs at script load only if the field is editable (`#btn-capture` exists) and `CURRENT_ANSWER` is empty. This is the one deliberate exception to "never call `setAnswer` on initial load" — the form designer opted in, and the answer is a real measurement, not a default. It must never re-measure an existing answer.
+Automatic capture: with `auto='true'`, `capture('auto')` runs at script load only if the field is editable (`#btn-capture` exists) and `CURRENT_ANSWER` is empty. This is the one deliberate exception to "never call `setAnswer` on initial load" — the form designer opted in, and the answer is a real measurement, not a default. It must never re-measure an existing answer. It also starts only once: before an auto capture, `capture()` writes `auto_started: 'true'` to the metadata; if the script loads again with that marker and no answer (enumerator left mid-measurement, or the host redrew the field after the companion-app intent), it shows "Measurement did not finish. Tap Measure Network." instead of starting again. The final `setMetaData` and `clearAnswer()` both remove the marker.
 
 Pure helpers are exposed on `window.__nci` only when `window.__NCI_TEST__` is set; `test/check.mjs` loads `script.js` in a Node `vm` and unit-tests them. Add an assert there when adding a helper.
 
@@ -182,10 +186,10 @@ Pure helpers are exposed on `window.__nci` only when `window.__NCI_TEST__` is se
 | `duration_ms` | `"8000"` | Max time per direction; partial transfer still yields a speed |
 | `isp_lookup` | `"false"` | `"true"` looks up the ISP via ipinfo.io (sends the IP address) |
 | `auto` | `"false"` | `"true"` measures on first display when there is no answer yet |
-| `targets` | (none) | ≤ 5 space-separated URLs for the reachability check |
+| `targets` | (none) | ≤ 5 URLs (spaces or commas) for the reachability check |
 | `early_stop` | `"true"` | Stop a direction once results are stable (`isStable()`) |
 | `repeats` | `"1"` | Run the test 1–3 times; answer stores medians |
-| `timeout_ms` | `"15000"` | Per-request timeout for ping probes and ISP lookup |
+| `timeout_ms` | `"15000"` | Per-request timeout for ping probes and ISP lookup (not the SIM read) |
 
 Usage in form `appearance` column:
 

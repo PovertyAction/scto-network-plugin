@@ -53,14 +53,16 @@ function runNextTimer() {
   next.fn();
 }
 const window = { __NCI_TEST__: true };
+let platform = '';   // e.g. 'android-collect'
+const perf = { now: () => clock.now };
 const ctx = vm.createContext({
   window,
   document: {
     getElementById: () => null,
-    documentElement: { classList: { contains: () => false } },
+    documentElement: { classList: { contains: (c) => c === platform } },
   },
   navigator: {},
-  performance: { now: () => clock.now },
+  performance: perf,
   setTimeout,
   clearTimeout,
   XMLHttpRequest: FakeXhr,
@@ -220,9 +222,21 @@ assert.equal(t.hostOf('https://api:secret@server.example.org/health'), 'server.e
 assert.equal(t.hostOf('http://example.org:8080/x?y'), 'example.org:8080');
 
 // targets and reachability
-assert.deepEqual([...t.parseTargets('https://a.org  http://b.org/x ftp://c.org notaurl https://d.org https://e.org https://f.org https://g.org')],
-  ['https://a.org', 'http://b.org/x', 'https://d.org', 'https://e.org', 'https://f.org']);
+// at most 5; an entry that isn't an http(s) URL is kept as 'invalid'
+assert.deepEqual([...t.parseTargets('https://a.org  http://b.org/x ftp://c.org notaurl https://d.org https://e.org')],
+  ['https://a.org/', 'http://b.org/x', 'invalid', 'invalid', 'https://d.org/']);
+// commas separate too; credentials are removed so the request can be sent
+assert.deepEqual([...t.parseTargets('https://a.org,https://api:secret@b.org/health')],
+  ['https://a.org/', 'https://b.org/health']);
 assert.equal(t.parseTargets('').length, 0);
+// an invalid target fails without a request
+let reachFetches = 0;
+ctx.fetch = () => { reachFetches++; return Promise.resolve({}); };
+assert.equal(await t.reachOne('invalid', 1000), 'invalid=fail');
+assert.equal(reachFetches, 0);
+// behind a login page, a plain-http target that "answered" was not reached
+assert.deepEqual([...t.reachResults(['a.org=35', 'b.org=40'], ['http://a.org/', 'https://b.org/'], 'likely')], ['a.org=fail', 'b.org=40']);
+assert.deepEqual([...t.reachResults(['a.org=35'], ['http://a.org/'], 'no')], ['a.org=35']);
 assert.deepEqual({ ...t.summariseReach(['a.org=120', 'b.org=fail']) }, { reach: 'a.org=120 b.org=fail', reach_ok: '1/2' });
 assert.deepEqual({ ...t.summariseReach([]) }, { reach: 'skipped', reach_ok: 'skipped' });
 assert.equal(t.fmtReach('1/2', 'a.org=120 b.org=fail'), '1 of 2 reached (b.org=fail)');
@@ -232,5 +246,122 @@ assert.equal(t.fmtReach('skipped', 'skipped'), 'not set');
 assert.equal(t.fmtLoaded('220', '340'), 'down 220 ms, up 340 ms');
 assert.equal(t.fmtLoaded('skipped', 'skipped'), 'skipped');
 assert.equal(t.fmtLoaded('220', 'unavailable'), 'down 220 ms, up unavailable');
+
+const ticks = async (n) => { for (let i = 0; i < n; i++) await new Promise((r) => globalThis.setTimeout(r, 0)); };
+
+// moreRuns: only a failed first run stops the repeats
+const run = (colo, received) => ({ ping: { trace: { server_colo: colo }, diag: { ping_received: received } } });
+assert.equal(t.moreRuns([run('unavailable', '0')], 3), false);
+assert.equal(t.moreRuns([run('LOS', '10'), run('unavailable', '0')], 3), true);
+assert.equal(t.moreRuns([run('LOS', '10'), run('LOS', '10'), run('LOS', '10')], 3), false);
+
+// cancel (clearAnswer during a capture): nothing more is sent
+assert.equal(await t.timed(1000, (signal) => Promise.resolve(signal.aborted), AbortSignal.abort()), true);
+// timed() aborts its signal once fn settles, so a response body that fn
+// didn't read (no-cors checks) stops downloading. Timer disabled here, so
+// only the settle can have aborted it.
+let settled;
+ctx.setTimeout = () => 0;
+await t.timed(1000, (signal) => { settled = signal; return Promise.resolve(1); });
+ctx.setTimeout = setTimeout;
+assert.equal(settled.aborted, true, 'timed() must abort its signal when fn settles');
+let opened = 0;
+ctx.XMLHttpRequest = class extends FakeXhr { open() { opened++; } };
+const cut = await t.runThroughput(false, 10e6, 8000, true, null, AbortSignal.abort());
+assert.equal(opened, 0, 'a cancelled capture must not start a transfer');
+assert.equal(cut.download_stop, 'error');
+ctx.XMLHttpRequest = FakeXhr;
+
+// runPingJitter, server unreachable: warm-up and trace only, no probes
+let calls = 0;
+ctx.fetch = () => { calls++; return Promise.reject(new Error('offline')); };
+const dead = await t.runPingJitter(1000);
+assert.equal(calls, 2, 'probes must be skipped when warm-up and trace both fail');
+assert.equal(dead.diag.ping_received, '0');
+assert.equal(t.httpsFailed(dead), true);
+assert.equal(dead.trace.dns_ms, 'unavailable');
+
+// runPingJitter: set-up times are read after the probes (on iOS the
+// warm-up's Resource Timing entry isn't ready when its response finishes)
+let probed = 0;
+ctx.fetch = (url) => {
+  if (url.includes('&p=')) probed++;
+  return Promise.resolve({ headers: { get: () => '' }, arrayBuffer: async () => new ArrayBuffer(0), text: async () => 'colo=LOS\n' });
+};
+perf.getEntriesByName = (url) => (url.includes('&w=') && probed === 10 ? [{ requestStart: 300, domainLookupStart: 10, domainLookupEnd: 60, connectStart: 60, secureConnectionStart: 140, connectEnd: 280 }] : []);
+const alive = await t.runPingJitter(1000);
+assert.equal(alive.diag.ping_received, '10');
+assert.equal(alive.trace.server_colo, 'LOS');
+assert.equal(alive.trace.dns_ms, '50');
+delete perf.getEntriesByName;
+
+// pingDuring: records how the loaded probes were timed
+const idle = await t.pingDuring(() => Promise.resolve({}), 1000, 'x');
+assert.equal(idle.x_method, 'unavailable');
+assert.equal(idle.x_n, '0');
+await ticks(5);
+
+// readSim: waits SIM_TIMEOUT_MS (not timeout_ms) for the companion app,
+// clears its timer when the app answers, and gives up on cancel
+platform = 'android-collect';
+timers.length = 0;
+ctx.launchIntent = () => {};
+const simStart = clock.now;
+assert.equal(await t.readSim(), null);
+assert.equal(clock.now - simStart, 30000);
+ctx.launchIntent = (name, params, cb) => cb(null, { status: 'ok', sim_country: 'NG', sim_operator_name: 'MTN', sim_operator: '62130' });
+assert.equal((await t.readSim()).sim_operator, 'MTN');
+assert.equal(timers.length, 0, 'readSim must clear its timer');
+ctx.launchIntent = () => {};
+const simCancel = new AbortController();
+const simPending = t.readSim(simCancel.signal);
+simCancel.abort();
+assert.equal(await simPending, null);
+assert.equal(timers.length, 0, 'a cancelled readSim must clear its timer');
+platform = '';
+
+// Automatic capture, loaded in its own context with auto='true'
+async function loadAuto(meta) {
+  const s = { fetches: 0, meta, answer: null, status: { textContent: '', className: '' } };
+  const btn = { disabled: false, addEventListener() {}, focus() {} };
+  vm.runInContext(script, vm.createContext({
+    window: {},
+    document: {
+      getElementById: (id) => ({ 'btn-capture': btn, 'status-msg': s.status })[id] || null,
+      documentElement: { classList: { contains: () => false } },
+    },
+    navigator: {},
+    performance: perf,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    URL,
+    fieldProperties: { CURRENT_ANSWER: '' },
+    getPluginParameter: (k) => (k === 'auto' ? 'true' : null),
+    getMetaData: () => s.meta,
+    setMetaData: (v) => { s.meta = v; },
+    setAnswer: (v) => { s.answer = JSON.parse(v); },
+    fetch: () => { s.fetches++; return Promise.reject(new Error('offline')); },
+  }));
+  s.metaAtStart = s.meta;
+  await ticks(50);
+  return s;
+}
+// first display: starts, and marks itself as started straight away. With
+// the server unreachable it ends after warm-up, trace and the two portal
+// checks, without trying a transfer
+const first = await loadAuto('');
+assert.equal(JSON.parse(first.metaAtStart).auto_started, 'true');
+assert.equal(first.fetches, 4);
+assert.equal(first.answer.capture_trigger, 'auto');
+assert.equal(first.answer.capture_count, '1');
+assert.equal(first.answer.download_mbps, 'unavailable');
+assert.equal(JSON.parse(first.meta).download_error, 'server_unreachable');
+assert.equal(JSON.parse(first.meta).auto_started, undefined);
+// shown again after an automatic capture that left no answer: no new one
+const again = await loadAuto('{"capture_count":"0","auto_started":"true"}');
+assert.equal(again.fetches, 0, 'auto capture must not start twice');
+assert.equal(again.answer, null);
+assert.match(again.status.textContent, /did not finish/);
 
 console.log('OK: test/check.mjs');

@@ -158,11 +158,22 @@
 
   var COMPANION_INTENT = 'com.ipa.networkinfo.GET_SIM_INFO';
 
-  // Runs fn(signal), aborting after ms; the timer is cleared once it settles
-  function timed(ms, fn) {
-    var c = new AbortController(), t = setTimeout(function () { c.abort(); }, ms);
-    return fn(c.signal).then(function (v) { clearTimeout(t); return v; },
-      function (e) { clearTimeout(t); throw e; });
+  // Runs fn(signal), aborting after ms, or as soon as `cancel` (the
+  // capture's AbortSignal, optional) aborts. Once fn settles the timer is
+  // cleared and the signal is aborted anyway: a fetch that fn didn't read
+  // to the end (the no-cors checks resolve on the response headers) must
+  // not keep downloading its body. So fn must read all it needs before it
+  // resolves.
+  function timed(ms, fn, cancel) {
+    var c = new AbortController();
+    var abort = function () { c.abort(); };
+    var t = setTimeout(abort, ms);
+    var end = function () { clearTimeout(t); abort(); };
+    if (cancel) {
+      if (cancel.aborted) abort(); else cancel.addEventListener('abort', abort, { once: true });
+    }
+    return fn(c.signal).then(function (v) { end(); return v; },
+      function (e) { end(); throw e; });
   }
 
   // Network numbers (ASNs) of satellite internet providers. Holder names
@@ -198,40 +209,48 @@
 
   // Resolves to the ISP fields: all 'skipped' when not opted in, all
   // 'unavailable' if the lookup fails. The IP address itself is never stored.
-  function collectIspInfo(enabled, timeoutMs) {
+  function collectIspInfo(enabled, timeoutMs, cancel) {
     if (!enabled) return Promise.resolve(ispAll('skipped'));
     return timed(Math.min(timeoutMs, 8000), function (signal) {
       return fetch(ISP_LOOKUP_URL, { cache: 'no-store', signal: signal }).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       });
-    }).then(parseIsp, function () { return ispAll('unavailable'); });
+    }, cancel).then(parseIsp, function () { return ispAll('unavailable'); });
   }
 
+  // How long to wait for the companion app. Its own limit, not timeout_ms
+  // (a network timeout): the app's first launch can show a permission
+  // prompt, which takes the enumerator a few seconds to answer.
+  var SIM_TIMEOUT_MS = 30000;
+
   // Resolves to the SIM fields from the companion app, or null (also after
-  // timeoutMs, in case the host never calls back).
-  function readSim(timeoutMs) {
+  // SIM_TIMEOUT_MS, in case the host never calls back, and when `cancel`
+  // aborts).
+  function readSim(cancel) {
     var isAndroid = document.documentElement.classList.contains('android-collect');
     if (!isAndroid || typeof launchIntent !== 'function') return Promise.resolve(null);
 
     return new Promise(function (resolve) {
-      setTimeout(function () { resolve(null); }, timeoutMs);
+      var timer = setTimeout(function () { resolve(null); }, SIM_TIMEOUT_MS);
+      var done  = function (v) { clearTimeout(timer); resolve(v); };
+      if (cancel) cancel.addEventListener('abort', function () { done(null); }, { once: true });
       try {
         launchIntent(COMPANION_INTENT, {}, function (error, result) {
           if (!error && result && result.status === 'ok') { // NOSONAR — optional chain avoided for old WebView compat
-            resolve({
+            done({
               sim_country:     result.sim_country      || 'unavailable',
               sim_operator:    result.sim_operator_name || 'unavailable',
               sim_operator_id: result.sim_operator      || 'unavailable',
               operator_source: 'sim',
             });
           } else {
-            resolve(null);
+            done(null);
           }
         });
       } catch (e) {
         console.warn('[network-cell-info] companion intent unavailable:', e);
-        resolve(null);
+        done(null);
       }
     });
   }
@@ -266,9 +285,12 @@
   }
 
   // ── Phase 3: Ping + Jitter ────────────────────────────────────────────────
-  // A warm-up request to /cdn-cgi/trace opens the TCP/TLS connection and
-  // reports which Cloudflare data centre (colo) served the test, e.g. "LOS".
-  // PING_PROBES timed requests then reuse the connection. Ping = median,
+  // A warm-up request to /__down?bytes=0 opens the TCP/TLS connection; a
+  // request to /cdn-cgi/trace then reports which Cloudflare data centre
+  // (colo) served the test, e.g. "LOS". PING_PROBES timed requests then
+  // reuse the connection. If neither the warm-up nor the trace got an
+  // answer, the probes are skipped (each would only wait for its timeout).
+  // Ping = median,
   // jitter = mean absolute difference between consecutive samples.
   //
   // Each probe's time excludes Cloudflare's own processing time, which the
@@ -376,38 +398,36 @@
   // Opens the connection with an empty /__down request (the endpoint that
   // allows detailed Resource Timing, so set-up times can be read), then
   // fetches the trace over it. Each request gets its own timeoutMs.
-  // Resolves to the trace fields plus set-up times.
-  function openConnectionGetTrace(timeoutMs) {
+  // Resolves to { trace, warmUrl, answered }: the trace fields, the warm-up
+  // URL (its Resource Timing entry is read later, see runPingJitter) and
+  // whether either request got an answer.
+  function openConnectionGetTrace(timeoutMs, cancel) {
     var warmUrl = SPEED_HOST + '/__down?bytes=0&w=' + Date.now() + '-' + (probeSeq++);
-    var setup;
+    var warmOk  = false;
+    var out     = function (trace, traceOk) { return { trace: trace, warmUrl: warmUrl, answered: warmOk || traceOk }; };
     return timed(timeoutMs, function (signal) {
       return fetch(warmUrl, { cache: 'no-store', signal: signal }).then(function (r) { return r.arrayBuffer(); });
-    })
-      .then(function () { setup = setupTimings(timingEntry(warmUrl)); }, function () { setup = setupTimings(null); })
+    }, cancel)
+      .then(function () { warmOk = true; }, function () {})
       .then(function () {
         return timed(timeoutMs, function (signal) {
           return fetch(TRACE_URL, { cache: 'no-store', signal: signal }).then(function (r) { return r.text(); });
-        });
+        }, cancel);
       })
-      .then(function (txt) { return Object.assign(parseTrace(txt, Date.now()), setup); },
-        function () { return Object.assign(parseTrace('', 0), setup); });
+      .then(function (txt) { return out(parseTrace(txt, Date.now()), true); },
+        function () { return out(parseTrace('', 0), false); });
   }
 
-  function probePingOnce(timeoutMs) {
-    return new Promise(function (resolve) {
-      var url   = SPEED_HOST + '/__down?bytes=0&p=' + Date.now() + '-' + (probeSeq++);
-      var ctrl  = new AbortController();
-      var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
-      var t0    = performance.now();
-      var st    = '';
-      fetch(url, { cache: 'no-store', signal: ctrl.signal })
-        .then(function (r) { st = r.headers.get('server-timing'); return r.arrayBuffer(); })
-        .then(function () {
-          clearTimeout(timer);
-          resolve(networkLatency(url, performance.now() - t0, st));
-        })
-        .catch(function () { clearTimeout(timer); resolve(null); });
-    });
+  // One ping probe. Resolves to { ms, method }, or null if it got no answer.
+  function probePingOnce(timeoutMs, cancel) {
+    var url = SPEED_HOST + '/__down?bytes=0&p=' + Date.now() + '-' + (probeSeq++);
+    var t0  = performance.now();
+    var st  = '';
+    return timed(timeoutMs, function (signal) {
+      return fetch(url, { cache: 'no-store', signal: signal })
+        .then(function (r) { st = r.headers.get('server-timing'); return r.arrayBuffer(); });
+    }, cancel).then(function () { return networkLatency(url, performance.now() - t0, st); },
+      function () { return null; });
   }
 
   function median(arr) {
@@ -423,14 +443,17 @@
   }
 
   // Resolves to { ping_ms, jitter_ms, ping_loss_pct, trace, diag }.
-  function runPingJitter(timeoutMs) {
+  function runPingJitter(timeoutMs, cancel) {
     var samples = [];
     var methods = {};
     var i = 0;
-    var trace;
+    var trace, warmUrl;
 
     function next() {
       if (i >= PING_PROBES) {
+        // Set-up times are read only now: Safari may not have the warm-up
+        // request's Resource Timing entry ready when its response finishes
+        Object.assign(trace, setupTimings(timingEntry(warmUrl)));
         // Individual probes and how they were timed, kept in metadata so an
         // unusual jitter value can be traced to its cause
         var diag = {
@@ -449,13 +472,18 @@
         return Promise.resolve(out);
       }
       i++;
-      return probePingOnce(timeoutMs).then(function (r) {
+      return probePingOnce(timeoutMs, cancel).then(function (r) {
         if (r !== null) { samples.push(r.ms); methods[r.method] = true; }
         return next();
       });
     }
 
-    return openConnectionGetTrace(timeoutMs).then(function (t) { trace = t; return next(); });
+    return openConnectionGetTrace(timeoutMs, cancel).then(function (t) {
+      trace = t.trace;
+      warmUrl = t.warmUrl;
+      if (!t.answered) i = PING_PROBES;   // server unreachable: skip the probes
+      return next();
+    });
   }
 
   // ── Phase 4/5: Throughput (download / upload) ─────────────────────────────
@@ -515,7 +543,7 @@
   //   reason:     why there is no sample (see FAILURE_REASONS), else null
   //   ended:      why the request ended early (e.g. 'timed_out'), even if
   //               a partial sample was kept; null if it completed normally
-  function measureChunk(isUpload, size, maxMs) {
+  function measureChunk(isUpload, size, maxMs, cancel) {
     return new Promise(function (resolve) {
       var url = isUpload
         ? SPEED_HOST + '/__up?r=' + Date.now() + '-' + (probeSeq++)
@@ -591,6 +619,16 @@
         try { xhr.abort(); } catch (e) {}
       }, maxMs);
 
+      // clearAnswer() during the capture: stop the transfer, send nothing more
+      var onCancel = function () {
+        finish(false, 'cancelled');
+        try { xhr.abort(); } catch (e) {}
+      };
+      if (cancel) {
+        if (cancel.aborted) { finish(false, 'cancelled'); return; }
+        cancel.addEventListener('abort', onCancel, { once: true });
+      }
+
       try {
         if (isUpload) {
           xhr.open('POST', url);
@@ -619,7 +657,10 @@
   // http_<status>, timed_out, send_failed, no_server_timing (upload
   // finished but the Server-Timing header was missing), no_progress (no
   // download progress events), burst (download data arrived all at once from
-  // a buffer, e.g. antivirus HTTPS scanning), too_short, unknown.
+  // a buffer, e.g. antivirus HTTPS scanning), too_short, server_unreachable
+  // (the test server didn't answer the ping phase, so no transfer was
+  // tried), cancelled (clearAnswer() during the capture; never stored),
+  // unknown.
   // Combines a direction's samples into { mbps, bytes, ms, error }.
   function summarise(samples, progressed, lastReason) {
     var t = { bytes: 0, ms: 0 };
@@ -637,7 +678,7 @@
   }
 
   // onWarm (optional) is called once the warm-up chunk is done.
-  function runThroughput(isUpload, capBytes, durationMs, earlyStop, onWarm) {
+  function runThroughput(isUpload, capBytes, durationMs, earlyStop, onWarm, cancel) {
     var prefix     = isUpload ? 'upload' : 'download';
     var deadline   = performance.now() + durationMs;
     var samples    = [];   // excludes the warm-up chunk
@@ -669,7 +710,7 @@
       var isWarmUp = (i === 0);
       i++;
       requested += size;
-      return measureChunk(isUpload, size, remainingMs).then(function (c) {
+      return measureChunk(isUpload, size, remainingMs, cancel).then(function (c) {
         if (c.progressed) progressed = true;
         if (c.reason) lastReason = c.reason;
         if (c.sample) {
@@ -696,15 +737,22 @@
   // returns its promise; only probes started after the warm-up chunk (TCP
   // slow start, link not yet busy) count. Probes still in flight when the
   // transfer ends are ignored. Resolves to the transfer's result with
-  // <prefix>_ms (median) and <prefix>_n (probe count) added.
-  function pingDuring(start, timeoutMs, prefix) {
-    var samples = [], running = true, warm = false;
+  // <prefix>_ms (median), <prefix>_n (probe count) and <prefix>_method
+  // (how the probes were timed, as in ping_method) added.
+  //
+  // Over HTTP/1.1 the transfer keeps the open connection busy, so a probe
+  // has to open a second one. That happens during the warm-up chunk, whose
+  // probes don't count; later probes reuse it. Timed by 'elapsed' (no
+  // Resource Timing entry), a probe that did open a connection includes the
+  // handshakes, which is why the method is recorded.
+  function pingDuring(start, timeoutMs, prefix, cancel) {
+    var samples = [], methods = {}, running = true, warm = false;
     var work = start(function () { warm = true; });
     (function loop() {
       if (!running) return;
       var counts = warm;
-      probePingOnce(timeoutMs).then(function (r) {
-        if (running && counts && r !== null) samples.push(r.ms);
+      probePingOnce(timeoutMs, cancel).then(function (r) {
+        if (running && counts && r !== null) { samples.push(r.ms); methods[r.method] = true; }
         if (running) setTimeout(loop, LOADED_PROBE_GAP_MS);
       });
     }());
@@ -712,6 +760,7 @@
       running = false;
       result[prefix + '_ms'] = samples.length ? String(Math.round(median(samples))) : 'unavailable';
       result[prefix + '_n']  = String(samples.length);
+      result[prefix + '_method'] = Object.keys(methods).join(' ') || 'unavailable';
       return result;
     }, function (e) { running = false; throw e; });
   }
@@ -745,32 +794,59 @@
   // One portal check request. Resolves to 'answered' or 'failed'. no-cors
   // hides the status and requires redirects to be followed, so a 204 and a
   // portal page can't be told apart: any answer counts.
-  function httpCheck(scheme, timeoutMs) {
+  function httpCheck(scheme, timeoutMs, cancel) {
     return timed(Math.min(timeoutMs, 8000), function (signal) {
       return fetch(scheme + PORTAL_CHECK_PATH, { mode: 'no-cors', cache: 'no-store', signal: signal });
-    }).then(function () { return 'answered'; }, function () { return 'failed'; });
+    }, cancel).then(function () { return 'answered'; }, function () { return 'failed'; });
   }
 
-  // Up to 5 http(s) URLs from the `targets` parameter (space-separated).
+  var INVALID_TARGET = 'invalid';
+
+  // Up to 5 entries from the `targets` parameter (separated by spaces or
+  // commas). Each is an http(s) URL with any user:password@ removed (fetch
+  // refuses URLs that carry credentials), or INVALID_TARGET for an entry
+  // that isn't an http(s) URL, so a mistake in the form shows up as
+  // "invalid=fail" instead of going unnoticed.
   function parseTargets(v) {
-    return String(v || '').split(/\s+/).filter(function (u) { return /^https?:\/\/[^\s/]+/i.test(u); }).slice(0, 5);
+    return String(v || '').split(/[\s,]+/).filter(Boolean).slice(0, 5).map(function (u) {
+      try {
+        var x = new URL(u);
+        if (!/^https?:$/.test(x.protocol)) return INVALID_TARGET;
+        x.username = '';
+        x.password = '';
+        return x.href;
+      } catch (e) { return INVALID_TARGET; }
+    });
   }
 
-  // Times one request to a target. The response body isn't readable
-  // (no-cors), so this measures whether the server answers and how long the
-  // full request took (DNS, connection and response), not ping.
   // Stored name of a target: host[:port] only, never user:password@
   function hostOf(url) {
-    try { return new URL(url).host; } catch (e) { return 'invalid'; }
+    try { return new URL(url).host; } catch (e) { return INVALID_TARGET; }
   }
 
-  function reachOne(url, timeoutMs) {
+  // Times one request to a target. The response isn't readable (no-cors:
+  // no status, no body), so "reached" means something answered at that
+  // address, with any status (a 502 from a proxy counts too), and the time
+  // is the full request (DNS, connection and response), not ping.
+  function reachOne(url, timeoutMs, cancel) {
+    if (url === INVALID_TARGET) return Promise.resolve(INVALID_TARGET + '=fail');
     var host = hostOf(url);
     var t0   = performance.now();
     return timed(Math.min(timeoutMs, 10000), function (signal) {
       return fetch(url, { mode: 'no-cors', cache: 'no-store', signal: signal });
-    }).then(function () { return host + '=' + Math.round(performance.now() - t0); },
+    }, cancel).then(function () { return host + '=' + Math.round(performance.now() - t0); },
       function () { return host + '=fail'; });
+  }
+
+  // Behind a Wi-Fi login page (captive_portal 'likely') the page itself
+  // answers plain-HTTP requests to any address, so an http:// target that
+  // "answered" was not reached: it is marked as failed. https:// targets
+  // need no correction (a login page can't answer for them).
+  function reachResults(results, targets, portal) {
+    if (portal !== 'likely') return results;
+    return results.map(function (r, i) {
+      return /^http:/i.test(targets[i]) ? hostOf(targets[i]) + '=fail' : r;
+    });
   }
 
   // ["a.org=120", "b.org=fail"] -> { reach: 'a.org=120 b.org=fail', reach_ok: '1/2' }
@@ -780,8 +856,17 @@
     return { reach: results.join(' '), reach_ok: ok + '/' + results.length };
   }
 
-  function runReach(targets, timeoutMs) {
-    return Promise.all(targets.map(function (u) { return reachOne(u, timeoutMs); })).then(summariseReach);
+  // Resolves to one "host=ms" / "host=fail" string per target
+  function runReach(targets, timeoutMs, cancel) {
+    return Promise.all(targets.map(function (u) { return reachOne(u, timeoutMs, cancel); }));
+  }
+
+  // Whether to start another run. Only a first run that got no answer at
+  // all stops the repeats: after a good run, a later failed one must not
+  // end them early, or one brief outage would leave a tie that medianField
+  // reports as a failure.
+  function moreRuns(runs, repeats) {
+    return runs.length < repeats && !httpsFailed(runs[0].ping);
   }
 
   // ── Capture orchestration ─────────────────────────────────────────────────
@@ -807,7 +892,12 @@
   // Number of captures since the field was last cleared, from the previous
   // metadata (kept across save and resume).
   function nextCaptureCount() {
-    try { return (parseInt(JSON.parse(getMetaData() || '{}').capture_count, 10) || 0) + 1; } catch (e) { return 1; }
+    return (parseInt(readMeta().capture_count, 10) || 0) + 1;
+  }
+
+  // The plug-in metadata as an object ({} if there is none)
+  function readMeta() {
+    try { return JSON.parse(getMetaData() || '{}') || {}; } catch (e) { return {}; }
   }
 
   // Watches for a change of connection type (e.g. Wi-Fi to cellular) during
@@ -826,20 +916,28 @@
     };
   }
 
-  var SKIPPED = {
-    download_mbps: 'skipped', download_bytes: 'skipped', download_ms: 'skipped', download_error: 'none', download_stop: 'skipped',
-    upload_mbps:   'skipped', upload_bytes:   'skipped', upload_ms:   'skipped', upload_error:   'none', upload_stop:   'skipped',
-    ping_loaded_down_ms: 'skipped', ping_loaded_up_ms: 'skipped', ping_loaded_down_n: '0', ping_loaded_up_n: '0',
-  };
+  // Speed fields of a run that made no transfer
+  function noSpeed(v, error, stop) {
+    return {
+      download_mbps: v, download_bytes: v, download_ms: v, download_error: error, download_stop: stop,
+      upload_mbps:   v, upload_bytes:   v, upload_ms:   v, upload_error:   error, upload_stop:   stop,
+      ping_loaded_down_ms: v, ping_loaded_up_ms: v, ping_loaded_down_n: '0', ping_loaded_up_n: '0',
+      ping_loaded_down_method: v, ping_loaded_up_method: v,
+    };
+  }
 
-  // Bumped by each capture and by clearAnswer(); a capture whose number is
-  // no longer current must not write its result.
-  var captureSeq = 0;
+  var SKIPPED     = noSpeed('skipped', 'none', 'skipped');                   // speed_test='false'
+  var UNREACHABLE = noSpeed('unavailable', 'server_unreachable', 'error');   // httpsFailed()
+
+  // The running capture's AbortController. clearAnswer() aborts it: every
+  // request of that capture stops, later ones fail without being sent, and
+  // the capture must not write its result.
+  var captureAbort = null;
 
   // trigger: 'tap' (button) or 'auto' (auto='true' on first display)
   function capture(trigger) {
     if (btnCapture && btnCapture.disabled) return;   // already measuring
-    var seq         = ++captureSeq;
+    var cancel      = (captureAbort = new AbortController()).signal;
     var doSpeed     = param('speed_test',    'true')   !== 'false';
     var earlyStop   = param('early_stop',    'true')   !== 'false';
     var ispLookup   = param('isp_lookup',    'false')  === 'true';
@@ -852,41 +950,53 @@
     var captureCount = nextCaptureCount();
     var network     = watchNetwork();
     var runs        = [];
+    // Leaving the field ends an unfinished capture without an answer
+    var stay        = trigger === 'auto' ? ' Stay on this screen.' : '';
 
     // Room for the loaded-ping probes (default buffer is 250 entries)
     try { performance.clearResourceTimings(); performance.setResourceTimingBufferSize(1000); } catch (e) {}
 
+    // Mark an automatic capture as started, so a field that is shown again
+    // before it finished (enumerator left and came back, or the host redrew
+    // the field after the companion app) doesn't start another on its own
+    if (trigger === 'auto') {
+      setMetaData(JSON.stringify({ capture_count: String(captureCount - 1), auto_started: 'true' }));
+    }
+
     setLoading(true);
-    setStatus('Measuring…', 'working');
+    setStatus('Measuring…' + stay, 'working');
     VAL_IDS.forEach(markLoading);
     if (resultsCard) resultsCard.style.display = 'block';
 
     // Progress updates, dropped once clearAnswer() has cancelled this capture
-    var live   = function () { return seq === captureSeq; };
+    var live   = function () { return !cancel.aborted; };
     var status = function (msg, type) { if (live()) setStatus(msg, type); };
     var show   = function (id, text) { if (live()) showVal(id, text); };
 
     function label(what, k) {
-      return 'Measuring ' + what + (repeats > 1 ? ' (run ' + k + ' of ' + repeats + ')' : '') + '…';
+      return 'Measuring ' + what + (repeats > 1 ? ' (run ' + k + ' of ' + repeats + ')' : '') + '…' + stay;
     }
 
     // One run: ping, then download, then upload (sequential, so they don't
     // compete for the link)
     function runOnce(k) {
       status(label('ping', k), 'working');
-      return runPingJitter(timeoutMs).then(function (ping) {
+      return runPingJitter(timeoutMs, cancel).then(function (ping) {
         show('val-ping',   fmtPing(ping.ping_ms, ping.trace.server_colo, ping.ping_loss_pct));
         show('val-jitter', ping.jitter_ms !== 'unavailable' ? ping.jitter_ms + ' ms' : 'unavailable');
         if (!doSpeed) return { ping: ping, speed: SKIPPED };
+        // No answer from the test server: a transfer would only use up
+        // duration_ms twice before failing as well
+        if (httpsFailed(ping)) return { ping: ping, speed: UNREACHABLE };
         status(label('download', k), 'working');
         return pingDuring(function (onWarm) {
-          return runThroughput(false, speedBytes, durationMs, earlyStop, onWarm);
-        }, timeoutMs, 'ping_loaded_down').then(function (dl) {
+          return runThroughput(false, speedBytes, durationMs, earlyStop, onWarm, cancel);
+        }, timeoutMs, 'ping_loaded_down', cancel).then(function (dl) {
           show('val-download', fmtMbps(dl.download_mbps, dl.download_error));
           status(label('upload', k), 'working');
           return pingDuring(function (onWarm) {
-            return runThroughput(true, uploadBytes, durationMs, earlyStop, onWarm);
-          }, timeoutMs, 'ping_loaded_up').then(function (ul) {
+            return runThroughput(true, uploadBytes, durationMs, earlyStop, onWarm, cancel);
+          }, timeoutMs, 'ping_loaded_up', cancel).then(function (ul) {
             show('val-upload', fmtMbps(ul.upload_mbps, ul.upload_error));
             show('val-loaded', fmtLoaded(dl.ping_loaded_down_ms, ul.ping_loaded_up_ms));
             return { ping: ping, speed: Object.assign({}, dl, ul) };
@@ -895,15 +1005,16 @@
       });
     }
 
-    // Further runs are skipped when the test server didn't answer at all
+    // See moreRuns() for when further runs are skipped
     function runAll(k) {
+      if (cancel.aborted) throw new Error('cancelled');
       return runOnce(k).then(function (r) {
         runs.push(r);
-        return k < repeats && !httpsFailed(r.ping) ? runAll(k + 1) : runs;
+        return moreRuns(runs, repeats) ? runAll(k + 1) : runs;
       });
     }
 
-    Promise.all([readSim(timeoutMs), collectIspInfo(ispLookup, timeoutMs)])
+    Promise.all([readSim(cancel), collectIspInfo(ispLookup, timeoutMs, cancel)])
       .then(function (both) {
         var isp     = both[1];
         var simInfo = both[0] || simFromIsp(isp);
@@ -920,22 +1031,23 @@
           var none  = Promise.resolve('not_needed');
           if (targets.length) status('Checking servers…', 'working');
           return Promise.all([
-            check ? httpCheck('http', timeoutMs) : none,
-            check ? httpCheck('https', timeoutMs) : none,
-            runReach(targets, timeoutMs),
+            check ? httpCheck('http', timeoutMs, cancel) : none,
+            check ? httpCheck('https', timeoutMs, cancel) : none,
+            runReach(targets, timeoutMs, cancel),
           ]);
         }).then(function (extra) { return [simInfo, isp, webInfo, extra[0], extra[1], extra[2]]; });
       })
       .then(function (parts) {
         var simInfo = parts[0], isp = parts[1], webInfo = parts[2];
-        var portalHttp = parts[3], portalHttps = parts[4], reach = parts[5];
+        var portalHttp = parts[3], portalHttps = parts[4];
         var networkChanged = network.stop();
-        if (seq !== captureSeq) return;   // cleared while measuring
+        if (cancel.aborted) return;   // cleared while measuring
         var last = runs[runs.length - 1];
         // Trace and set-up times from the first run whose trace succeeded
         // (a later run reuses the connection, so its set-up times are 'reused')
         var tr = (runs.filter(function (r) { return r.ping.trace.server_colo !== 'unavailable'; })[0] || runs[0]).ping.trace;
         var portal = portalStatus(navigator.onLine, portalHttp, portalHttps);
+        var reach  = summariseReach(reachResults(parts[5], targets, portal));
         var col = function (f) { return runs.map(f); };
         var pingMs = medianField(col(function (r) { return r.ping.ping_ms; }), 0);
         var jitMs  = medianField(col(function (r) { return r.ping.jitter_ms; }), 0);
@@ -1016,7 +1128,7 @@
       })
       .catch(function (err) {
         network.stop();
-        if (seq !== captureSeq) return;
+        if (cancel.aborted) return;
         setStatus('Error: ' + (err.message || err), 'error');
         setLoading(false);
       });
@@ -1031,7 +1143,7 @@
   // ── Required globals ──────────────────────────────────────────────────────
 
   function clearAnswer() {
-    captureSeq++;        // a capture still running won't write its result
+    if (captureAbort) captureAbort.abort();   // stops a capture still running
     setLoading(false);
     VAL_IDS.forEach(function (id) {
       var el = document.getElementById(id);
@@ -1065,8 +1177,14 @@
   // With auto='true', measure as soon as the field is first shown (no tap).
   // Only when there is no answer yet and the field is editable, so going back
   // to the field or resuming a form never re-measures on its own.
+  // And only once: if an automatic capture was started here before and left
+  // no answer (see auto_started in capture()), the enumerator is asked to tap.
   if (param('auto', 'false') === 'true' && btnCapture && !(fieldProperties.CURRENT_ANSWER || '')) {
-    capture('auto');
+    if (readMeta().auto_started === 'true') {
+      setStatus('Measurement did not finish. Tap Measure Network.', 'error');
+    } else {
+      capture('auto');
+    }
   }
 
   // Pure helpers, exposed only when a test runner sets __NCI_TEST__
@@ -1078,6 +1196,8 @@
       setupTimings: setupTimings, portalStatus: portalStatus, parseTargets: parseTargets,
       summariseReach: summariseReach, fmtLoaded: fmtLoaded, fmtReach: fmtReach,
       fmtIsp: fmtIsp, hostOf: hostOf, httpsFailed: httpsFailed, pingDuring: pingDuring,
+      timed: timed, runPingJitter: runPingJitter, readSim: readSim, moreRuns: moreRuns,
+      reachResults: reachResults, reachOne: reachOne,
     };
   }
 

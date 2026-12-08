@@ -55,11 +55,23 @@ Every value is text. A value the device or network can't provide is
 | `http_protocol` | HTTP version used with the test server, e.g. `http/1.1`, `http/2`, `http/3` | All (requires internet) |
 | `tls_version` | TLS version, e.g. `TLSv1.3` | All (requires internet) |
 | `captive_portal` | `no`, `likely` (HTTPS failed everywhere but plain HTTP got an answer: usually a Wi-Fi login page), `offline` or `unknown`. `no` also when only the test server is blocked | All |
-| `reach` | Each `targets` server and how long a request to it took in ms, or `fail`, e.g. `example.org=310 other.org=fail`. `skipped` without `targets` | All |
+| `reach` | Each `targets` server and how long a request to it took in ms, or `fail`, e.g. `example.org=310 other.org=fail`. `skipped` without `targets`. `invalid=fail` means an entry in `targets` is not an http(s) URL | All |
 | `reach_ok` | Servers reached out of those tried, e.g. `1/2` | All |
 
+"Reached" means something answered at that address. The plug-in cannot read
+the response, so a server that answers with an error page (e.g. 502) still
+counts. With `captive_portal` = `likely`, a plain `http://` target is stored
+as `fail`: the login page answers such requests itself, so the server was not
+reached. Use `https://` targets where you can.
+
 With `repeats` above 1, `ping_ms`, `jitter_ms`, `ping_loss_pct`,
-`download_mbps` and `upload_mbps` are the median of the runs.
+`download_mbps` and `upload_mbps` are the median of the runs. If the first run
+gets no answer from the test server, the other runs are skipped.
+
+If the test server does not answer at all, the capture ends after two
+timed-out requests (see `timeout_ms`) and the captive-portal check: ping
+probes, download and upload are not tried, and the speeds are `unavailable`
+(`download_error` = `server_unreachable`).
 
 ### Metadata
 
@@ -77,6 +89,7 @@ details for checking test quality:
 | `repeats`, `ping_runs`, `download_runs`, `upload_runs` | Number of runs, and each run's value (space-separated) |
 | `webview_version` | Browser engine version, e.g. `Chrome 120.0.6099.230`, to explain missing fields |
 | `ping_loaded_down_n`, `ping_loaded_up_n` | Number of ping probes behind each loaded latency (last run) |
+| `ping_loaded_down_method`, `ping_loaded_up_method` | How those probes were timed (`resource` or `elapsed`, as in `ping_method`). With `elapsed`, a probe that had to open a new connection includes the connection set-up time |
 | `connection_reused` | `true` if the connection was already open, so `dns_ms`, `connect_ms` and `tls_ms` are `reused` |
 | `portal_http`, `portal_https` | Results of the plain-HTTP and HTTPS captive-portal checks: `not_needed` (the test server answered over HTTPS), `answered` or `failed` |
 
@@ -84,7 +97,8 @@ details for checking test quality:
 e.g. blocked or offline), `http_<status>`, `timed_out`, `send_failed`,
 `no_server_timing` (upload finished but the server's timing header was not
 readable), `no_progress`, `burst` (download released all at once by a buffer,
-e.g. antivirus HTTPS scanning), `too_short` or `unknown`. During a capture the
+e.g. antivirus HTTPS scanning), `too_short`, `server_unreachable` (the test
+server did not answer, so no transfer was tried) or `unknown`. During a capture the
 reason is also shown on screen, e.g. "too little data to measure (burst)".
 
 ---
@@ -164,11 +178,11 @@ custom-network-cell-info(speed_test='true', repeats='2')
 | `upload_bytes` | `"5000000"` | Maximum upload size per run, in bytes (data cap) |
 | `duration_ms` | `"8000"` | Maximum time for each of download and upload; on slow links the speed is computed from the data moved so far |
 | `isp_lookup` | `"false"` | Set `"true"` to look up the internet provider (`isp_*` fields, satellite flag) from the device's public IP address via ipinfo.io. Off by default because it sends the IP address to a third party |
-| `auto` | `"false"` | Set `"true"` to measure as soon as the field is first shown, without a tap. It never re-measures an existing answer (going back, resuming). Place the field at several points in a form to sample the connection across a visit |
-| `targets` | (none) | Up to 5 server URLs, space-separated, to check reachability, e.g. `targets='https://yourserver.surveycto.com https://dhis2.example.org'` |
+| `auto` | `"false"` | Set `"true"` to measure as soon as the field is first shown, without a tap. It never re-measures an existing answer (going back, resuming), and it starts only once: if the enumerator leaves the field before the measurement finishes, nothing is stored, and on return the field asks for a tap instead of starting again. Make the field required so the form cannot move on without an answer. Place the field at several points in a form to sample the connection across a visit |
+| `targets` | (none) | Up to 5 server URLs, separated by spaces or commas, to check reachability, e.g. `targets='https://yourserver.surveycto.com https://dhis2.example.org'`. A user name and password in a URL are not sent |
 | `early_stop` | `"true"` | Stop a direction once at least 2 s has been measured and the last two samples agree within 10%. Saves data; set `"false"` to always use the full cap or duration |
 | `repeats` | `"1"` | Run the whole test 1–3 times and store the median. Multiplies time and data per capture |
-| `timeout_ms` | `"15000"` | Per-request timeout for the ping probes and provider lookup, in milliseconds |
+| `timeout_ms` | `"15000"` | Per-request timeout for the ping probes and provider lookup, in milliseconds. Reading the SIM from the companion app has its own 30 s limit |
 
 ---
 
