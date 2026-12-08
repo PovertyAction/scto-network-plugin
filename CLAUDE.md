@@ -22,9 +22,11 @@ network-cell-info/
 ├── extras/
 │   └── sample-form/
 │       └── network-cell-info-sample-form.xlsx
-└── test/
-    ├── validate.mjs      ← SurveyCTO static validator (Node 18+, no deps)
-    └── preview.html      ← browser harness for fast UI iteration
+├── test/
+│   └── check.mjs         ← project checks: version match, template ids, unit checks (Node 18+, no deps)
+└── .claude/skills/surveycto-skill/assets/field-plugin-test-harness/
+    ├── validate.mjs      ← SurveyCTO static validator (upstream, do not edit)
+    └── preview.html      ← SurveyCTO browser harness (upstream, do not edit)
 ```
 
 ## Build and validation
@@ -33,9 +35,8 @@ network-cell-info/
 # Build (validates source/, zips, validates the zip)
 just build-plugin
 
-# Validate only (run after every change)
+# Validate + project checks only (run after every change)
 just validate
-node test/validate.mjs network-cell-info.fieldplugin.zip
 ```
 
 Exit code 0 = pass. Exit code 1 = error; do not upload.
@@ -87,7 +88,7 @@ Mustache template rendered before `script.js` loads.
 
 - Use SurveyCTO utility classes: `default-question-text-size`, `default-hint-text-size`, `default-answer-text-size`.
 - Platform guards: `.android-collect .foo { … }` for Android-specific layout.
-- Read-only guard: `.is-read-only #btn-capture { display: none; }`
+- Read-only: the template omits `#btn-capture` via `{{^READONLY}}`; no CSS guard needed.
 - Status colours: green `#2e7d32` on success, red `#c62828` on error.
 - No external fonts, images, or CDN links.
 
@@ -177,11 +178,9 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 
 ## Deployment checklist
 
-- [ ] `node test/validate.mjs source/` passes with no errors
-- [ ] `just build-plugin` produces the zip
-- [ ] `node test/validate.mjs network-cell-info.fieldplugin.zip` passes
-- [ ] Tested in `test/preview.html` with `web-collect` class
-- [ ] Tested in `test/preview.html` with `android-collect` class
+- [ ] `just validate` passes (validator + `test/check.mjs`)
+- [ ] `just build-plugin` produces and validates the zip; commit the zip
+- [ ] Tested in harness `preview.html` with `web-collect`, `android-collect` and `ios-collect`
 - [ ] Resume state: paste JSON into `CURRENT_ANSWER` fixture, reload → table repopulates
 - [ ] `clearAnswer()`: table and status clear
 - [ ] Read-only: button hidden, table shows saved values

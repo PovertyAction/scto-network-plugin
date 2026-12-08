@@ -146,33 +146,32 @@ only need to build it if you change `source/`.
 
 ---
 
-## Validation
+## Validation and tests
 
 ```bash
-# Validate source files
-node test/validate.mjs source/
-
-# Validate packaged zip
-node test/validate.mjs network-cell-info.fieldplugin.zip
+just validate
 ```
 
-Requires Node.js 18+. Exit code 0 = pass, 1 = error.
+Runs SurveyCTO's static validator on `source/` and `test/check.mjs` (version
+match between `script.js` and `manifest.json`, required template ids, and unit
+checks on the timing and speed calculations). `just build-plugin` also
+validates the zip. CI runs the same checks on every pull request, fails if the
+committed zip does not match `source/`, and fails if `source/` changed without
+a version bump. Requires Node.js 18+.
 
 ---
 
 ## Testing in the browser
 
-Open `test/preview.html` via a local HTTP server (required for `fetch()` to
-work across files):
+Open `.claude/skills/surveycto-skill/assets/field-plugin-test-harness/preview.html` (SurveyCTO's test
+harness) in a browser and click *Load folder…* to load `source/`. It can switch
+between `web-collect`, `android-collect` and `ios-collect`, set
+`CURRENT_ANSWER` to test resume, toggle read-only, edit parameters, and call
+`clearAnswer()` / `setFocus()`. Android intents are stubbed, so the SIM lookup
+falls back to the IP lookup.
 
-```bash
-npx serve .
-# then open http://localhost:3000/test/preview.html
-```
-
-The harness allows you to toggle between `web-collect` and `android-collect`
-platforms, set `CURRENT_ANSWER` to test resume state, toggle read-only mode,
-and call `clearAnswer()` / `setFocus()` directly.
+Final checks must happen in SurveyCTO's field plug-in console (Form Designer →
+*Test* → the plug-in field → console icon) and on real devices.
 
 ---
 

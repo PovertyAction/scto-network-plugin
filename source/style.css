@@ -163,10 +163,6 @@
   font-size: 0.85em;
 }
 
-/* ── Read-only ──────────────────────────────────── */
-
-.is-read-only #btn-capture { display: none; }
-
 /* ── Android tweaks ─────────────────────────────── */
 
 .android-collect #btn-capture  { font-size: 1.05em; min-height: 52px; }
