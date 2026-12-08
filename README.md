@@ -136,11 +136,13 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 ## Building from source
 
 ```bash
-bash build.sh
-# Produces: network-cell-info.fieldplugin.zip
+just build-plugin
+# Validates source/, writes network-cell-info.fieldplugin.zip, validates the zip
 ```
 
-Requires Bash and either `zip` (Linux/macOS) or Python 3 (Windows fallback).
+Requires [just](https://github.com/casey/just), [uv](https://docs.astral.sh/uv/)
+and Node.js 18+. The up-to-date zip is committed at the repository root, so you
+only need to build it if you change `source/`.
 
 ---
 
@@ -171,3 +173,11 @@ npx serve .
 The harness allows you to toggle between `web-collect` and `android-collect`
 platforms, set `CURRENT_ANSWER` to test resume state, toggle read-only mode,
 and call `clearAnswer()` / `setFocus()` directly.
+
+---
+
+## License
+
+Copyright 2024-2026 Innovations for Poverty Action. Licensed under the
+[Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for included
+third-party material.

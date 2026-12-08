@@ -1,12 +1,20 @@
 {
   "permissions": {
     "allow": [
-      "PowerShell(uv *)",
-      "PowerShell(ls *)",
-      "PowerShell(git *)",
-      "PowerShell(pytest *)",
-      "PowerShell(cd *)",
-      "Bash(*)"
+      "Bash(node test/*)",
+      "Bash(node .claude/skills/surveycto-skill/*)",
+      "Bash(just validate)",
+      "Bash(just build-plugin)",
+      "Bash(just pre-commit-run)",
+      "Bash(uv sync)",
+      "Bash(uv run pre-commit *)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(gh issue view *)",
+      "Bash(gh issue list*)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr list*)"
     ]
   }
 }

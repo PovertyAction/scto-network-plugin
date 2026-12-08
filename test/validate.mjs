@@ -159,11 +159,11 @@ function validateZip(zipPath) {
 
   let usePython = false;
   try {
-    const out = execSync(`unzip -Z1 "${absZip}"`, { encoding: 'utf8' });
+    const out = execSync(`unzip -Z1 "${absZip}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     entries = out.trim().split('\n').filter(Boolean);
   } catch (e) {
     try {
-      const out = execSync(`unzip -l "${absZip}"`, { encoding: 'utf8' });
+      const out = execSync(`unzip -l "${absZip}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
       entries = out.split('\n')
         .filter(l => /^\s+\d+\s+\d{4}-\d{2}-\d{2}/.test(l))
         .map(l => l.trim().split(/\s+/).slice(3).join(' '));

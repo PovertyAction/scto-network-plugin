@@ -12,8 +12,8 @@ Form designers attach `network-cell-info.fieldplugin.zip` to a form and set a `t
 
 ```text
 network-cell-info/
-├── build.sh                           ← packages source/ → .fieldplugin.zip
-├── network-cell-info.fieldplugin.zip  ← final artifact (git-ignored until release)
+├── Justfile                           ← `just build-plugin` packages source/ → .fieldplugin.zip
+├── network-cell-info.fieldplugin.zip  ← final artifact, committed (SurveyCTO convention)
 ├── source/                            ← the four required plug-in files
 │   ├── manifest.json
 │   ├── template.html
@@ -30,12 +30,11 @@ network-cell-info/
 ## Build and validation
 
 ```bash
-# Build
-bash build.sh
-# → produces network-cell-info.fieldplugin.zip
+# Build (validates source/, zips, validates the zip)
+just build-plugin
 
-# Validate (run after every change)
-node test/validate.mjs source/
+# Validate only (run after every change)
+just validate
 node test/validate.mjs network-cell-info.fieldplugin.zip
 ```
 
@@ -48,24 +47,23 @@ Common validator errors:
 | `clearAnswer not found` | Define `function clearAnswer() { … }` as a global in `script.js` |
 | `setAnswer not called` | Call `setAnswer(value)` somewhere in `script.js` |
 | `manifest missing required key` | Check `name`, `author`, `version`, `supportedFieldTypes` all present |
-| `subdirectory in zip` | Use `zip -j` to flatten; no subdirs allowed |
+| `subdirectory in zip` | Build with `just build-plugin`, which stores files by name only; no subdirs allowed |
 
-## Python tooling (dev environment)
+## Dev tooling
 
-Prerequisites (Windows): `winget install Casey.Just astral-sh.uv GitHub.cli Posit.Quarto OpenJS.NodeJS` + `npm install -g markdownlint-cli`
+Prerequisites (Windows): `winget install Casey.Just astral-sh.uv GitHub.cli OpenJS.NodeJS` + `npm install -g markdownlint-cli`
 
 ```powershell
-just get-started   # install deps, create .venv, install pre-commit hooks
+just get-started   # install dev tools (codespell, pre-commit) and git hooks
 ```
 
 | Task | Command |
 | ------ | ------- |
-| Lint Python | `just lint-py` |
-| Format Python | `just fmt-python` |
-| Format all (Python + SQL + Markdown) | `just fmt-all` |
+| Validate plug-in source | `just validate` |
+| Build and validate zip | `just build-plugin` |
 | Run pre-commit hooks | `just pre-commit-run` |
 
-Use `uv run <cmd>` to invoke tools without activating the venv. No test framework is configured yet.
+`pyproject.toml` only pins dev tools (codespell, pre-commit); there is no Python code. `.claude/skills/surveycto-skill/` is the vendored upstream SurveyCTO skill (Apache-2.0); keep it verbatim and update it from upstream releases.
 
 ## Source file responsibilities
 
@@ -168,7 +166,7 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 
 ## Key constraints — do not violate
 
-1. **No subdirectories in the zip.** `build.sh` uses `zip -j` to enforce this.
+1. **No subdirectories in the zip.** `just build-plugin` stores the four files by name only.
 2. **No external dependencies.** No CDN links in runtime code. Plug-in must work offline (speed test degrades gracefully).
 3. **`clearAnswer()` must always be defined** as a global in `script.js`.
 4. **Never call `setAnswer` on initial load** when `CURRENT_ANSWER` is empty.
@@ -180,7 +178,7 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 ## Deployment checklist
 
 - [ ] `node test/validate.mjs source/` passes with no errors
-- [ ] `bash build.sh` produces the zip
+- [ ] `just build-plugin` produces the zip
 - [ ] `node test/validate.mjs network-cell-info.fieldplugin.zip` passes
 - [ ] Tested in `test/preview.html` with `web-collect` class
 - [ ] Tested in `test/preview.html` with `android-collect` class
