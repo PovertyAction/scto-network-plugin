@@ -220,3 +220,4 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 - [ ] Tested in SurveyCTO field plug-in console (required before deploy)
 - [ ] Tested on real Android device running SurveyCTO Collect
 - [ ] `manifest.json` version bumped if re-uploading
+- [ ] `CHANGELOG.md` has an entry for the version, written for form designers and analysts (what changed in the data, not in the code); mark anything that affects comparing values across versions as a **Data note**
