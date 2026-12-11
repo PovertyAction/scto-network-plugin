@@ -3,8 +3,7 @@ name: Release
 # Publishes a GitHub Release for each new plug-in version: on a push to main,
 # if source/manifest.json has a version without a v<version> release yet, tag
 # it and attach the plug-in zip, the sample form and the companion app APK.
-# Pre-commit CI has already checked that the committed zip matches source/ and
-# that the version was bumped.
+# A manual run (e.g. to retry a failed release) only releases from main.
 
 on:
   push:
@@ -15,8 +14,15 @@ on:
 permissions:
   contents: write
 
+# One release run at a time: two quick merges would otherwise both find no
+# release and the second `gh release create` would fail. Queued runs wait.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -56,8 +62,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Validate zip
-        run: node "$VALIDATOR" "$ZIP"
+      # Pre-commit CI checks this on pull requests only; a direct push or a
+      # manual run must not publish a zip that doesn't match source/
+      - name: Committed zip is valid and matches source
+        run: |
+          node "$VALIDATOR" "$ZIP"
+          for f in manifest.json template.html style.css script.js; do
+            unzip -p "$ZIP" "$f" | tr -d '\r' | cmp - <(tr -d '\r' < "source/$f") \
+              || { echo "::error::$ZIP is out of date ($f). Run: just build-plugin"; exit 1; }
+          done
 
       - uses: actions/download-artifact@v8
         with:
