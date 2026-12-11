@@ -131,11 +131,14 @@ reason is also shown on screen, e.g. "too little data to measure (burst)".
 
 **To test the plug-in:**
 
-1. Download the [sample form](https://github.com/PovertyAction/scto-network-plugin/raw/main/extras/sample-form/network-cell-info-sample-form.xlsx)
-   from this repo and upload it to your SurveyCTO server.
-2. Download the [network-cell-info.fieldplugin.zip](https://github.com/PovertyAction/scto-network-plugin/raw/main/network-cell-info.fieldplugin.zip)
-   file from this repo, and attach it to the sample form on your SurveyCTO
-   server.
+1. Download the [sample form](https://github.com/PovertyAction/scto-network-plugin/releases/latest/download/network-cell-info-sample-form.xlsx)
+   from the latest release and upload it to your SurveyCTO server.
+2. Download the [network-cell-info.fieldplugin.zip](https://github.com/PovertyAction/scto-network-plugin/releases/latest/download/network-cell-info.fieldplugin.zip)
+   file from the latest release, and attach it to the sample form on your
+   SurveyCTO server.
+
+Earlier versions are on the
+[Releases](https://github.com/PovertyAction/scto-network-plugin/releases) page.
 3. Open the form, tap **Measure Network**, and check the summary note.
 
 **To add it to your own form:**
@@ -328,8 +331,8 @@ sync_delay = SubmissionDate - endtime
 ## More resources
 
 - **Sample form**
-  [extras/sample-form/network-cell-info-sample-form.xlsx](https://github.com/PovertyAction/scto-network-plugin/raw/main/extras/sample-form/network-cell-info-sample-form.xlsx)
-  extracts every answer and metadata value and shows them in a summary note.
+  [network-cell-info-sample-form.xlsx](https://github.com/PovertyAction/scto-network-plugin/releases/latest/download/network-cell-info-sample-form.xlsx)
+  (latest release; source in `extras/sample-form/`) extracts every answer and metadata value and shows them in a summary note.
 - **Developer documentation**
   [Instructions and resources for developing your own field plug-ins.](https://github.com/surveycto/Field-plug-in-resources)
 - **User documentation**
@@ -347,6 +350,14 @@ just build-plugin
 Requires [just](https://github.com/casey/just), [uv](https://docs.astral.sh/uv/)
 and Node.js 18+. The up-to-date zip is committed at the repository root, so you
 only need to build it if you change `source/`.
+
+### Releases
+
+Bump `version` in `source/manifest.json`, run `just build-plugin`, and merge
+to `main`. The Release workflow then tags `v<version>` and publishes a GitHub
+Release with the zip and the sample form attached, with notes generated from
+the merged pull requests. A merge without a version bump publishes nothing.
+A sample-form-only change needs a version bump too, to be released.
 
 ---
 

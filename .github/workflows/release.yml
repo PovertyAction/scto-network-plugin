@@ -1,0 +1,53 @@
+name: Release
+
+# Publishes a GitHub Release for each new plug-in version: on a push to main,
+# if source/manifest.json has a version without a v<version> tag yet, tag it
+# and attach the plug-in zip and the sample form. Pre-commit CI has already
+# checked that the committed zip matches source/ and that the version was bumped.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VALIDATOR: .claude/skills/surveycto-skill/assets/field-plugin-test-harness/validate.mjs
+      ZIP: network-cell-info.fieldplugin.zip
+      FORM: extras/sample-form/network-cell-info-sample-form.xlsx
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version
+        id: version
+        run: |
+          v=$(python3 -c 'import json; print(json.load(open("source/manifest.json"))["version"])')
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "Release v$v already exists, nothing to do"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate zip
+        if: steps.version.outputs.new == 'true'
+        run: node "$VALIDATOR" "$ZIP"
+
+      - name: Create release
+        if: steps.version.outputs.new == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" "$ZIP" "$FORM" \
+            --target "$GITHUB_SHA" \
+            --title "Network cell info $TAG" \
+            --generate-notes \
+            --latest
