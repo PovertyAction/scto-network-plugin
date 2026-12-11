@@ -1,10 +1,12 @@
-# network-cell-info — SurveyCTO Field Plug-in
+# Network cell info
 
-A SurveyCTO field plug-in that measures the internet connection a device is
-using, from inside a form. One tap records the operator and internet
-provider, connection type, ping, jitter, packet loss, and download and upload
-speed. The result is stored as a JSON string in a `text` field, and
-`calculate` fields extract individual values.
+## Description
+
+Measure the internet connection a device is using, from inside a form. One
+tap records the operator and internet provider, connection type, ping,
+jitter, packet loss, and download and upload speed. The result is stored as a
+JSON string in a `text` field, and `calculate` fields extract individual
+values.
 
 It runs in SurveyCTO Collect for Android and iOS and in web forms. On Android,
 the optional companion app adds the SIM operator.
@@ -12,11 +14,23 @@ the optional companion app adds the SIM operator.
 Originally built by Innovations for Poverty Action (IPA) to measure network
 quality at health facilities during data collection in Nigeria.
 
----
+### Features
 
-## Data collected
+- Measured ping, jitter, packet loss, and download and upload speed against
+  Cloudflare's speed-test server, with data and time caps
+- Ping while the connection is busy (bufferbloat), connection set-up times,
+  HTTP and TLS versions
+- Connection type and the browser's speed estimates (Android)
+- SIM operator through the optional Android companion app, internet provider
+  and satellite flag through an opt-in IP lookup
+- Wi-Fi login page (captive portal) detection and a reachability check for
+  servers you name
+- Optional automatic measurement when the field is shown, and 1–3 repeated
+  runs stored as medians
 
-Every value is text. A value the device or network can't provide is
+### Data format
+
+This field plug-in requires the `text` field type. Every value is text. A value the device or network can't provide is
 `"unavailable"`, never empty.
 
 | Field | Description | Platform availability |
@@ -73,7 +87,7 @@ timed-out requests (see `timeout_ms`) and the captive-portal check: ping
 probes, download and upload are not tried, and the speeds are `unavailable`
 (`download_error` = `server_unreachable`).
 
-### Metadata
+#### Metadata
 
 The plug-in metadata (`plug-in-metadata()`) carries every value above, plus
 details for checking test quality:
@@ -103,14 +117,27 @@ reason is also shown on screen, e.g. "too little data to measure (burst)".
 
 ---
 
-## How to deploy
+## How to use
 
-### 1. Attach the plug-in to your form
+### Getting started
+
+**To test the plug-in:**
+
+1. Download the [sample form](https://github.com/PovertyAction/scto-network-plugin/raw/main/extras/sample-form/network-cell-info-sample-form.xlsx)
+   from this repo and upload it to your SurveyCTO server.
+2. Download the [network-cell-info.fieldplugin.zip](https://github.com/PovertyAction/scto-network-plugin/raw/main/network-cell-info.fieldplugin.zip)
+   file from this repo, and attach it to the sample form on your SurveyCTO
+   server.
+3. Open the form, tap **Measure Network**, and check the summary note.
+
+**To add it to your own form:**
+
+#### 1. Attach the plug-in to your form
 
 In SurveyCTO Form Designer, go to **Attachments** and upload
-`network-cell-info.fieldplugin.zip` (from the root of this repository).
+`network-cell-info.fieldplugin.zip`.
 
-### 2. Add the capture field
+#### 2. Add the capture field
 
 In your form's XLSForm `survey` sheet, add a `text` field with:
 
@@ -121,7 +148,7 @@ In your form's XLSForm `survey` sheet, add a `text` field with:
 Add a `geopoint` field next to it if you want to link readings to coverage or
 tower data later.
 
-### 3. Extract values (optional)
+#### 3. Extract values (optional)
 
 Add a `calculate` field for each value you need. SurveyCTO has no JSON
 function, and `regex()` only returns `true`/`false`, so split the stored text
@@ -143,7 +170,7 @@ Values are text, and may be a status such as `unavailable` or
 `extras/sample-form/network-cell-info-sample-form.xlsx` is a test form that
 extracts every field this way and shows them in a summary note.
 
-### 4. Companion app (optional, Android only)
+#### 4. Companion app (optional, Android only)
 
 `companion-app/` is a small Android app with no screen. When installed, the
 plug-in asks it for the SIM operator (country, operator name, MCC+MNC) through
@@ -161,9 +188,23 @@ Build it with `just build-companion-apk` or from the `Build APK` GitHub Action.
 Only an unsigned debug APK is built at present, so install it by sideloading
 or through your device management tool.
 
----
+### Default SurveyCTO feature support
 
-## Parameters
+| Feature / Property | Support |
+| --- | --- |
+| Supported field type(s) | `text` |
+| Default values | No |
+| Constraint message | Uses default behavior |
+| Required message | Uses default behavior |
+| Read only | Yes _(shows the saved measurement, hides the button)_ |
+| media:image | No |
+| media:audio | No |
+| media:video | No |
+| SurveyCTO Collect for Android | Yes |
+| SurveyCTO Collect for iOS | Yes _(no connection type or SIM operator)_ |
+| Web forms | Yes _(no SIM operator; captive portal is `unknown`)_ |
+
+### Parameters
 
 Pass parameters in the `appearance` column:
 
@@ -276,6 +317,18 @@ sync_delay = SubmissionDate - endtime
 
 ---
 
+## More resources
+
+- **Sample form**
+  [extras/sample-form/network-cell-info-sample-form.xlsx](https://github.com/PovertyAction/scto-network-plugin/raw/main/extras/sample-form/network-cell-info-sample-form.xlsx)
+  extracts every answer and metadata value and shows them in a summary note.
+- **Developer documentation**
+  [Instructions and resources for developing your own field plug-ins.](https://github.com/surveycto/Field-plug-in-resources)
+- **User documentation**
+  [How to get started using field plug-ins in your SurveyCTO form.](https://docs.surveycto.com/02-designing-forms/03-advanced-topics/06.using-field-plug-ins.html)
+
+---
+
 ## Building from source
 
 ```bash
@@ -307,14 +360,15 @@ a version bump. Requires Node.js 18+.
 ## Testing in the browser
 
 Open `.claude/skills/surveycto-skill/assets/field-plugin-test-harness/preview.html` (SurveyCTO's test
-harness) in a browser and click *Load folder…* to load `source/`. It can switch
+harness) in a browser and click _Load folder…_ to load `source/`. It can switch
 between `web-collect`, `android-collect` and `ios-collect`, set
 `CURRENT_ANSWER` to test resume, toggle read-only, edit parameters, and call
-`clearAnswer()` / `setFocus()`. Android intents are stubbed, so the SIM lookup
-falls back to the IP lookup.
+`clearAnswer()` / `setFocus()`. Android intents are stubbed, so the operator
+fields come from the IP lookup with `isp_lookup='true'`, and are
+`unavailable` otherwise.
 
 Final checks must happen in SurveyCTO's field plug-in console (Form Designer →
-*Test* → the plug-in field → console icon) and on real devices.
+_Test_ → the plug-in field → console icon) and on real devices.
 
 ---
 
