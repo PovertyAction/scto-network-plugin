@@ -1,9 +1,10 @@
 name: Release
 
 # Publishes a GitHub Release for each new plug-in version: on a push to main,
-# if source/manifest.json has a version without a v<version> tag yet, tag it
-# and attach the plug-in zip and the sample form. Pre-commit CI has already
-# checked that the committed zip matches source/ and that the version was bumped.
+# if source/manifest.json has a version without a v<version> release yet, tag
+# it and attach the plug-in zip, the sample form and the companion app APK.
+# Pre-commit CI has already checked that the committed zip matches source/ and
+# that the version was bumped.
 
 on:
   push:
@@ -15,13 +16,13 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      new: ${{ steps.version.outputs.new }}
     env:
       GH_TOKEN: ${{ github.token }}
-      VALIDATOR: .claude/skills/surveycto-skill/assets/field-plugin-test-harness/validate.mjs
-      ZIP: network-cell-info.fieldplugin.zip
-      FORM: extras/sample-form/network-cell-info-sample-form.xlsx
     steps:
       - uses: actions/checkout@v7
 
@@ -37,16 +38,36 @@ jobs:
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
 
+  apk:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    uses: ./.github/workflows/build-apk.yml
+
+  release:
+    needs: [check, apk]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.check.outputs.tag }}
+      VALIDATOR: .claude/skills/surveycto-skill/assets/field-plugin-test-harness/validate.mjs
+      ZIP: network-cell-info.fieldplugin.zip
+      FORM: extras/sample-form/network-cell-info-sample-form.xlsx
+      APK: ipa-network-info-debug.apk
+    steps:
+      - uses: actions/checkout@v7
+
       - name: Validate zip
-        if: steps.version.outputs.new == 'true'
         run: node "$VALIDATOR" "$ZIP"
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: ipa-network-info-debug
+          path: apk
+
       - name: Create release
-        if: steps.version.outputs.new == 'true'
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release create "$TAG" "$ZIP" "$FORM" \
+          mv apk/app-debug.apk "$APK"
+          gh release create "$TAG" "$ZIP" "$FORM" "$APK#Companion app (Android, unsigned debug build)" \
             --target "$GITHUB_SHA" \
             --title "Network cell info $TAG" \
             --generate-notes \

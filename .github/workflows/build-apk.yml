@@ -7,6 +7,7 @@ on:
     branches:
       - main
   workflow_dispatch:
+  workflow_call:   # release.yml attaches the APK to each release
 
 jobs:
   build:

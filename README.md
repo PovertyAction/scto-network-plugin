@@ -195,7 +195,8 @@ default. Since 1.5.0 it is opt-in, so on web, iOS and Android without the
 companion app the `sim_*` fields are `unavailable` unless the form sets
 `isp_lookup='true'`.
 
-Build it with `just build-companion-apk` or from the `Build APK` GitHub Action.
+Download `ipa-network-info-debug.apk` from the [latest release](https://github.com/PovertyAction/scto-network-plugin/releases/latest/download/ipa-network-info-debug.apk),
+or build it with `just build-companion-apk` or the `Build APK` GitHub Action.
 Only an unsigned debug APK is built at present, so install it by sideloading
 or through your device management tool.
 
@@ -355,7 +356,8 @@ only need to build it if you change `source/`.
 
 Bump `version` in `source/manifest.json`, run `just build-plugin`, and merge
 to `main`. The Release workflow then tags `v<version>` and publishes a GitHub
-Release with the zip and the sample form attached, with notes generated from
+Release with the zip, the sample form and the companion app APK attached
+(built by the `Build APK` workflow), with notes generated from
 the merged pull requests. A merge without a version bump publishes nothing.
 A sample-form-only change needs a version bump too, to be released.
 
