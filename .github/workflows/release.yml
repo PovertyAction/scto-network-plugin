@@ -1,0 +1,87 @@
+name: Release
+
+# Publishes a GitHub Release for each new plug-in version: on a push to main,
+# if source/manifest.json has a version without a v<version> release yet, tag
+# it and attach the plug-in zip, the sample form and the companion app APK.
+# A manual run (e.g. to retry a failed release) only releases from main.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One release run at a time: two quick merges would otherwise both find no
+# release and the second `gh release create` would fail. Queued runs wait.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      new: ${{ steps.version.outputs.new }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version
+        id: version
+        run: |
+          v=$(python3 -c 'import json; print(json.load(open("source/manifest.json"))["version"])')
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "Release v$v already exists, nothing to do"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  apk:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    uses: ./.github/workflows/build-apk.yml
+
+  release:
+    needs: [check, apk]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.check.outputs.tag }}
+      VALIDATOR: .claude/skills/surveycto-skill/assets/field-plugin-test-harness/validate.mjs
+      ZIP: network-cell-info.fieldplugin.zip
+      FORM: extras/sample-form/network-cell-info-sample-form.xlsx
+      APK: ipa-network-info-debug.apk
+    steps:
+      - uses: actions/checkout@v7
+
+      # Pre-commit CI checks this on pull requests only; a direct push or a
+      # manual run must not publish a zip that doesn't match source/
+      - name: Committed zip is valid and matches source
+        run: |
+          node "$VALIDATOR" "$ZIP"
+          for f in manifest.json template.html style.css script.js; do
+            unzip -p "$ZIP" "$f" | tr -d '\r' | cmp - <(tr -d '\r' < "source/$f") \
+              || { echo "::error::$ZIP is out of date ($f). Run: just build-plugin"; exit 1; }
+          done
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ipa-network-info-debug
+          path: apk
+
+      - name: Create release
+        run: |
+          mv apk/app-debug.apk "$APK"
+          gh release create "$TAG" "$ZIP" "$FORM" "$APK#Companion app (Android, unsigned debug build)" \
+            --target "$GITHUB_SHA" \
+            --title "Network cell info $TAG" \
+            --generate-notes \
+            --latest
