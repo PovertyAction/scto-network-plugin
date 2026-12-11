@@ -1,5 +1,13 @@
 # Network cell info
 
+<p>
+  <img src="extras/readme-images/ready.png" alt="The field before measuring: label, hint and a Measure Network button" width="300" align="top">
+  &nbsp;
+  <img src="extras/readme-images/result.png" alt="The field after measuring: SIM country, operator and operator ID; internet provider, connection type, ping, jitter, ping under load, download and upload speed, and servers reached" width="300" align="top">
+</p>
+
+_Before and after a measurement, on Android. Example values._
+
 ## Description
 
 Measure the internet connection a device is using, from inside a form. One
@@ -369,6 +377,12 @@ fields come from the IP lookup with `isp_lookup='true'`, and are
 
 Final checks must happen in SurveyCTO's field plug-in console (Form Designer →
 _Test_ → the plug-in field → console icon) and on real devices.
+
+The screenshots at the top of this README are made the same way:
+`just screenshots` renders `source/` in the harness with Playwright and an
+invented answer, and writes `extras/readme-images/*.png`. Run it after a
+change to the field's look. The first time, install the browser with
+`uv run --with playwright playwright install chromium`.
 
 ---
 

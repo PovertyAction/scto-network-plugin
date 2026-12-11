@@ -26,6 +26,10 @@ build-plugin: validate
     uv run python -m zipfile -c {{ plugin_zip }} source/manifest.json source/template.html source/style.css source/script.js
     node {{ validator }} {{ plugin_zip }}
 
+# Regenerate the README screenshots (first run: uv run --with playwright playwright install chromium)
+screenshots:
+    uv run --with playwright python extras/readme-images/screenshots.py
+
 # Run pre-commit hooks on all files
 pre-commit-run:
     uv run pre-commit run --all-files
