@@ -85,14 +85,20 @@ public class SimInfoActivity extends Activity {
      * (Android 11+, can differ from the setting during a call on the other
      * SIM), else the data SIM chosen in settings (Android 7+). Returns
      * INVALID_SUBSCRIPTION_ID before Android 7 or when there is none.
+     * Neither call needs a permission, but if a device's system refuses
+     * one anyway, the default SIM is read instead of reporting nothing.
      */
     private static int dataSubscriptionId() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            int id = SubscriptionManager.getActiveDataSubscriptionId();
-            if (id != SubscriptionManager.INVALID_SUBSCRIPTION_ID) return id;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            return SubscriptionManager.getDefaultDataSubscriptionId();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                int id = SubscriptionManager.getActiveDataSubscriptionId();
+                if (id != SubscriptionManager.INVALID_SUBSCRIPTION_ID) return id;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                return SubscriptionManager.getDefaultDataSubscriptionId();
+            }
+        } catch (SecurityException e) {
+            // fall through to the default SIM
         }
         return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
     }

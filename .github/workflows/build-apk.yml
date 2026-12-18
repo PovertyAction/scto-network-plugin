@@ -96,14 +96,22 @@ jobs:
           export ANDROID_KEYSTORE_PASSWORD
           gradle assembleRelease --no-daemon
 
-      # Fails if the APK isn't signed; prints the certificate's SHA-256,
-      # which must match the fingerprint published in the README
+      # Fails if the APK isn't signed, or if its certificate isn't the one
+      # whose SHA-256 fingerprint the README publishes (so a placeholder or
+      # stale fingerprint can't be released)
       - name: Verify signature
         run: |
+          rm -f "$RUNNER_TEMP/release.jks"
           apk=companion-app/app/build/outputs/apk/release/app-release.apk
           bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$bt/apksigner" verify --print-certs "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
-          rm -f "$RUNNER_TEMP/release.jks"
+          "$bt/apksigner" verify --print-certs "$apk" | tee certs.txt >> "$GITHUB_STEP_SUMMARY"
+          signed=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' certs.txt)
+          # keytool format in the README: AA:BB:...; apksigner prints aabb...
+          readme=$(grep -oE '^([0-9A-F]{2}:){31}[0-9A-F]{2}$' README.md | tr -d ':' | tr 'A-F' 'a-f')
+          if [ -z "$signed" ] || [ "$signed" != "$readme" ]; then
+            echo "::error::APK certificate SHA-256 ($signed) doesn't match the README fingerprint (${readme:-none})"
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v6
