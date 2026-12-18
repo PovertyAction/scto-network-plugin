@@ -221,4 +221,4 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 - [ ] Tested in SurveyCTO field plug-in console (required before deploy)
 - [ ] Tested on real Android device running SurveyCTO Collect
 - [ ] `manifest.json` version bumped if re-uploading
-- [ ] Merged to `main`: the Release workflow publishes `v<version>` with the zip, sample form and the signed companion APK (`ipa-network-info.apk`, key in the `release` environment)
+- [ ] Merged to `main`: the Release workflow publishes `v<version>` with the zip, sample form and the signed companion APK (`ipa-network-info.apk`; the key stays in GRDS's Key Vault, `signing_keys/` in ipa-infrastructure, read by the `release` environment via OIDC)

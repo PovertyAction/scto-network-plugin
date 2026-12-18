@@ -374,8 +374,8 @@ only need to build it if you change `source/`.
 Bump `version` in `source/manifest.json`, run `just build-plugin`, and merge
 to `main`. The Release workflow then tags `v<version>` and publishes a GitHub
 Release with the zip, the sample form and the companion app APK attached
-(built and signed by the `Build APK` workflow with the key in the `release`
-environment, see #46), with notes generated from
+(built by the `Build APK` workflow and signed with IPA's key, which it reads
+from IPA's Azure Key Vault), with notes generated from
 the merged pull requests. A merge without a version bump publishes nothing.
 A sample-form-only change needs a version bump too, to be released.
 

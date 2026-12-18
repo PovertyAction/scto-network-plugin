@@ -48,8 +48,11 @@ jobs:
     needs: check
     if: needs.check.outputs.new == 'true'
     uses: ./.github/workflows/build-apk.yml
+    permissions:
+      contents: read
+      id-token: write   # the signed build signs in to Azure Key Vault (OIDC)
     with:
-      signed: true   # signed with IPA's key from the `release` environment (issue #46)
+      signed: true   # signed with IPA's key from GRDS's Key Vault (issue #46)
 
   release:
     needs: [check, apk]
