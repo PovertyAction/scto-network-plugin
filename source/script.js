@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  var PLUGIN_VERSION = '1.6.0';
+  var PLUGIN_VERSION = '1.7.0';
 
   // ── Safe accessors ─────────────────────────────────────────────────────────
 
@@ -73,7 +73,7 @@
     var noType = !type || type === 'unavailable';
     var noEff  = !eff  || eff  === 'unavailable';
     if (noType && noEff) {
-      return document.documentElement.classList.contains('ios-collect')
+      return detectPlatform() === 'ios'
         ? 'Not reported on iOS' : 'Not reported by device';
     }
     if (noType) return eff;
@@ -81,12 +81,13 @@
     return type + ' / ' + eff;
   }
 
+  // SurveyCTO puts the platform class on <body> (as its own baseline-text
+  // plug-in reads it); the test harness puts it on <html>.
   function detectPlatform() {
-    var cl = document.documentElement.classList;
-    if (cl.contains('android-collect')) return 'android';
-    if (cl.contains('ios-collect'))     return 'ios';
-    if (cl.contains('web-collect'))     return 'web';
-    return 'unknown';
+    var names = ((document.body && document.body.className) || '') + ' ' +
+      ((document.documentElement && document.documentElement.className) || '');
+    var m = /(?:^|\s)(android|ios|web)-collect(?:\s|$)/.exec(names);
+    return m ? m[1] : 'unknown';
   }
 
   // Ping with the Cloudflare data centre it was measured to, and packet loss
@@ -220,16 +221,16 @@
   }
 
   // How long to wait for the companion app. Its own limit, not timeout_ms
-  // (a network timeout): the app's first launch can show a permission
-  // prompt, which takes the enumerator a few seconds to answer.
+  // (a network timeout): app 1.0.0 shows a permission prompt on first
+  // launch, which takes the enumerator a few seconds to answer (1.1.0
+  // needs no permission and answers at once).
   var SIM_TIMEOUT_MS = 30000;
 
   // Resolves to the SIM fields from the companion app, or null (also after
   // SIM_TIMEOUT_MS, in case the host never calls back, and when `cancel`
   // aborts).
   function readSim(cancel) {
-    var isAndroid = document.documentElement.classList.contains('android-collect');
-    if (!isAndroid || typeof launchIntent !== 'function') return Promise.resolve(null);
+    if (detectPlatform() !== 'android' || typeof launchIntent !== 'function') return Promise.resolve(null);
 
     return new Promise(function (resolve) {
       var timer = setTimeout(function () { resolve(null); }, SIM_TIMEOUT_MS);
@@ -243,6 +244,9 @@
               sim_operator:    result.sim_operator_name || 'unavailable',
               sim_operator_id: result.sim_operator      || 'unavailable',
               operator_source: 'sim',
+              // 'data' (the SIM that carries mobile data) or 'default';
+              // app 1.0.0 always read the default SIM and sent no sim_source
+              sim_source:      result.sim_source        || 'default',
             });
           } else {
             done(null);
@@ -377,6 +381,14 @@
   // connection_reused = 'true' when an already open connection was used;
   // the set-up times are then 'reused' (they would be 0 and say nothing
   // about the network).
+  // Why set-up times or Resource Timing ping may be missing: 'missing' (no
+  // entry: the WebView may handle requests itself), 'no_detail' (entry
+  // without timings: origin or Timing-Allow-Origin problem) or 'full'.
+  function timingDetail(e) {
+    if (!e) return 'missing';
+    return e.requestStart ? 'full' : 'no_detail';
+  }
+
   function setupTimings(e) {
     if (!e || !e.requestStart) {
       return { dns_ms: 'unavailable', connect_ms: 'unavailable', tls_ms: 'unavailable', connection_reused: 'unavailable' };
@@ -453,13 +465,15 @@
       if (i >= PING_PROBES) {
         // Set-up times are read only now: Safari may not have the warm-up
         // request's Resource Timing entry ready when its response finishes
-        Object.assign(trace, setupTimings(timingEntry(warmUrl)));
+        var warmEntry = timingEntry(warmUrl);
+        Object.assign(trace, setupTimings(warmEntry));
         // Individual probes and how they were timed, kept in metadata so an
         // unusual jitter value can be traced to its cause
         var diag = {
           ping_samples:  samples.map(function (v) { return Math.round(v); }).join(' ') || 'unavailable',
           ping_method:   Object.keys(methods).join(' ') || 'unavailable',
           ping_received: String(samples.length),
+          timing_detail: timingDetail(warmEntry),
         };
         var out = { ping_ms: 'unavailable', jitter_ms: 'unavailable', ping_loss_pct: lossPct(PING_PROBES, samples.length), trace: trace, diag: diag };
         if (samples.length > 0) {
@@ -828,14 +842,21 @@
   // no status, no body), so "reached" means something answered at that
   // address, with any status (a 502 from a proxy counts too), and the time
   // is the full request (DNS, connection and response), not ping.
-  function reachOne(url, timeoutMs, cancel) {
+  // A failed request also adds "host=<error name>/<ms>" to `errors`
+  // (optional), e.g. AbortError/10000 = timed out, TypeError/300 = refused
+  // at once, to tell a slow server from a request the WebView blocked.
+  function reachOne(url, timeoutMs, cancel, errors) {
     if (url === INVALID_TARGET) return Promise.resolve(INVALID_TARGET + '=fail');
     var host = hostOf(url);
     var t0   = performance.now();
+    var ms   = function () { return Math.round(performance.now() - t0); };
     return timed(Math.min(timeoutMs, 10000), function (signal) {
       return fetch(url, { mode: 'no-cors', cache: 'no-store', signal: signal });
-    }, cancel).then(function () { return host + '=' + Math.round(performance.now() - t0); },
-      function () { return host + '=fail'; });
+    }, cancel).then(function () { return host + '=' + ms(); },
+      function (e) {
+        if (errors) errors.push(host + '=' + ((e && e.name) || 'Error') + '/' + ms());
+        return host + '=fail';
+      });
   }
 
   // Behind a Wi-Fi login page (captive_portal 'likely') the page itself
@@ -857,8 +878,8 @@
   }
 
   // Resolves to one "host=ms" / "host=fail" string per target
-  function runReach(targets, timeoutMs, cancel) {
-    return Promise.all(targets.map(function (u) { return reachOne(u, timeoutMs, cancel); }));
+  function runReach(targets, timeoutMs, cancel, errors) {
+    return Promise.all(targets.map(function (u) { return reachOne(u, timeoutMs, cancel, errors); }));
   }
 
   // Whether to start another run. Only a first run that got no answer at
@@ -950,6 +971,7 @@
     var captureCount = nextCaptureCount();
     var network     = watchNetwork();
     var runs        = [];
+    var reachErrors = [];
     // Leaving the field ends an unfinished capture without an answer
     var stay        = trigger === 'auto' ? ' Stay on this screen.' : '';
 
@@ -1033,7 +1055,7 @@
           return Promise.all([
             check ? httpCheck('http', timeoutMs, cancel) : none,
             check ? httpCheck('https', timeoutMs, cancel) : none,
-            runReach(targets, timeoutMs, cancel),
+            runReach(targets, timeoutMs, cancel, reachErrors),
           ]);
         }).then(function (extra) { return [simInfo, isp, webInfo, extra[0], extra[1], extra[2]]; });
       })
@@ -1120,6 +1142,10 @@
           ping_runs:       col(function (r) { return r.ping.ping_ms; }).join(' '),
           download_runs:   col(function (r) { return r.speed.download_mbps; }).join(' '),
           upload_runs:     col(function (r) { return r.speed.upload_mbps; }).join(' '),
+          // Diagnostics for Collect's WebView (see timingDetail, reachOne)
+          reach_errors:    targets.length ? (reachErrors.join(' ') || 'none') : 'skipped',
+          page_protocol:   (typeof location !== 'undefined' && location.protocol) || 'unavailable',
+          sim_source:      simInfo.sim_source || 'unavailable',
         }, result)));
 
         var portalMsg = portal === 'likely' ? '. Wi-Fi login page suspected: open a browser to sign in, then measure again.' : '';
@@ -1197,7 +1223,8 @@
       summariseReach: summariseReach, fmtLoaded: fmtLoaded, fmtReach: fmtReach,
       fmtIsp: fmtIsp, hostOf: hostOf, httpsFailed: httpsFailed, pingDuring: pingDuring,
       timed: timed, runPingJitter: runPingJitter, readSim: readSim, moreRuns: moreRuns,
-      reachResults: reachResults, reachOne: reachOne,
+      reachResults: reachResults, reachOne: reachOne, detectPlatform: detectPlatform,
+      timingDetail: timingDetail,
     };
   }
 

@@ -48,6 +48,8 @@ jobs:
     needs: check
     if: needs.check.outputs.new == 'true'
     uses: ./.github/workflows/build-apk.yml
+    with:
+      signed: true   # signed with IPA's key from the `release` environment (issue #46)
 
   release:
     needs: [check, apk]
@@ -58,7 +60,7 @@ jobs:
       VALIDATOR: .claude/skills/surveycto-skill/assets/field-plugin-test-harness/validate.mjs
       ZIP: network-cell-info.fieldplugin.zip
       FORM: extras/sample-form/network-cell-info-sample-form.xlsx
-      APK: ipa-network-info-debug.apk
+      APK: ipa-network-info.apk
     steps:
       - uses: actions/checkout@v7
 
@@ -74,13 +76,13 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: ipa-network-info-debug
+          name: ipa-network-info
           path: apk
 
       - name: Create release
         run: |
-          mv apk/app-debug.apk "$APK"
-          gh release create "$TAG" "$ZIP" "$FORM" "$APK#Companion app (Android, unsigned debug build)" \
+          mv apk/app-release.apk "$APK"
+          gh release create "$TAG" "$ZIP" "$FORM" "$APK#Companion app (Android, signed)" \
             --target "$GITHUB_SHA" \
             --title "Network cell info $TAG" \
             --generate-notes \

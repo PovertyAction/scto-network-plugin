@@ -59,7 +59,9 @@ const ctx = vm.createContext({
   window,
   document: {
     getElementById: () => null,
-    documentElement: { classList: { contains: (c) => c === platform } },
+    // SurveyCTO puts the platform class on <body>
+    get body() { return { className: platform }; },
+    documentElement: { className: '' },
   },
   navigator: {},
   performance: perf,
@@ -198,6 +200,10 @@ assert.equal(tr2.http_protocol, 'http/3');
 assert.equal(tr2.tls_version, 'TLSv1.3');
 
 // setupTimings: new connection, reused connection, no detailed timing
+// timingDetail: why set-up times may be missing
+assert.equal(t.timingDetail(null), 'missing');
+assert.equal(t.timingDetail({ requestStart: 0 }), 'no_detail');
+assert.equal(t.timingDetail({ requestStart: 12 }), 'full');
 const fresh = t.setupTimings({ requestStart: 300, domainLookupStart: 10, domainLookupEnd: 60, connectStart: 60, secureConnectionStart: 140, connectEnd: 280, nextHopProtocol: 'h2' });
 assert.deepEqual({ ...fresh }, { dns_ms: '50', connect_ms: '220', tls_ms: '140', connection_reused: 'false' });
 const reused = t.setupTimings({ requestStart: 5, domainLookupStart: 5, domainLookupEnd: 5, connectStart: 5, secureConnectionStart: 0, connectEnd: 5, nextHopProtocol: 'h2' });
@@ -234,6 +240,12 @@ let reachFetches = 0;
 ctx.fetch = () => { reachFetches++; return Promise.resolve({}); };
 assert.equal(await t.reachOne('invalid', 1000), 'invalid=fail');
 assert.equal(reachFetches, 0);
+// a failed request records why and after how long, e.g. TypeError/300
+const reachErrs = [];
+ctx.fetch = () => Promise.reject(new TypeError('Failed to fetch'));
+assert.equal(await t.reachOne('https://a.org/', 1000, null, reachErrs), 'a.org=fail');
+assert.equal(reachErrs.length, 1);
+assert.match(reachErrs[0], /^a\.org=TypeError\/\d+$/);
 // behind a login page, a plain-http target that "answered" was not reached
 assert.deepEqual([...t.reachResults(['a.org=35', 'b.org=40'], ['http://a.org/', 'https://b.org/'], 'likely')], ['a.org=fail', 'b.org=40']);
 assert.deepEqual([...t.reachResults(['a.org=35'], ['http://a.org/'], 'no')], ['a.org=35']);
@@ -303,7 +315,15 @@ await ticks(5);
 
 // readSim: waits SIM_TIMEOUT_MS (not timeout_ms) for the companion app,
 // clears its timer when the app answers, and gives up on cancel
+// platform: class on <body> (SurveyCTO) or <html> (test harness)
+assert.equal(t.detectPlatform(), 'unknown');
+ctx.document.documentElement.className = 'web-collect';   // test harness
+assert.equal(t.detectPlatform(), 'web');
+ctx.document.documentElement.className = '';
+platform = 'language-default ios-collect';
+assert.equal(t.detectPlatform(), 'ios');
 platform = 'android-collect';
+assert.equal(t.detectPlatform(), 'android');
 timers.length = 0;
 ctx.launchIntent = () => {};
 const simStart = clock.now;
@@ -311,6 +331,8 @@ assert.equal(await t.readSim(), null);
 assert.equal(clock.now - simStart, 30000);
 ctx.launchIntent = (name, params, cb) => cb(null, { status: 'ok', sim_country: 'NG', sim_operator_name: 'MTN', sim_operator: '62130' });
 assert.equal((await t.readSim()).sim_operator, 'MTN');
+// app 1.0.0 sends no sim_source: it read the default SIM
+assert.equal((await t.readSim()).sim_source, 'default');
 assert.equal(timers.length, 0, 'readSim must clear its timer');
 ctx.launchIntent = () => {};
 const simCancel = new AbortController();
