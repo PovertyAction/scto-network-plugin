@@ -220,3 +220,4 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 - [ ] Tested in SurveyCTO field plug-in console (required before deploy)
 - [ ] Tested on real Android device running SurveyCTO Collect
 - [ ] `manifest.json` version bumped if re-uploading
+- [ ] Merged to `main`: the Release workflow publishes `v<version>` with the zip, sample form and companion APK
