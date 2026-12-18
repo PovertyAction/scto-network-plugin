@@ -112,7 +112,7 @@ Triggered when enumerator taps `#btn-capture`. Phases, in code order:
 
 ### Phase 1 — SIM operator and internet provider (in parallel)
 
-- SIM: Android Collect only (`document.documentElement.classList.contains('android-collect')`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`). `readSim(cancel)` resolves to the SIM fields or null (also after `SIM_TIMEOUT_MS` = 30 s, in case the host never calls back; not `timeout_ms`, which is a network timeout and can be shorter than the companion app's first launch).
+- SIM: Android Collect only (`detectPlatform() === 'android'`). `launchIntent('com.ipa.networkinfo.GET_SIM_INFO')` (companion app in `companion-app/`, no permission; reads the SIM that carries mobile data, returns `sim_source` = `data`/`default`, stored in metadata). `readSim(cancel)` resolves to the SIM fields or null (also after `SIM_TIMEOUT_MS` = 30 s, in case the host never calls back; not `timeout_ms`, which is a network timeout; app 1.0.0 asked for a permission on first launch. Lower it to ~10 s if the field test shows Collect never calls back when the app isn't installed).
 - ISP: **opt-in** (`isp_lookup='true'`, default off — it sends the IP address to a third party). `collectIspInfo` calls ipinfo.io only → `isp_name`, `isp_asn`, `isp_country`, `isp_is_satellite` (ASN in `SATELLITE_ASNS`, holder names checked in RIPEstat). Off → all `skipped`. Never store the IP address. Don't add other IP lookup services (ipapi.co's free tier is not for production use).
 - If the SIM can't be read, `simFromIsp()` fills the `sim_*` fields from the ISP (`operator_source = 'ip'`) when a lookup succeeded, else `unavailable`; with the SIM, `'sim'`.
 
@@ -145,7 +145,7 @@ Speed test skipped if `speed_test='false'` (ping still runs; loaded pings `skipp
 ### After the runs — captive portal and reachability
 
 - Captive portal: only if HTTPS to the test server failed (`httpsFailed()`: no colo and no probe answered), `httpCheck()` fetches `cp.cloudflare.com/generate_204` over both plain HTTP and HTTPS with `mode: 'no-cors'` (no-cors requires `redirect: 'follow'`; the status is hidden, so any answer counts). `portalStatus(online, http, https)` → `no` (HTTPS works elsewhere, so only the test server is blocked) / `likely` (HTTP answers, HTTPS doesn't) / `offline` / `unknown`. `likely` also shows a warning in `#status-msg`. Metadata: `portal_http`, `portal_https`.
-- Reachability: `targets` parameter (≤ 5 http(s) URLs, separated by spaces or commas, `parseTargets()`: credentials are stripped because `fetch` refuses URLs that carry them; an entry that isn't an http(s) URL becomes `invalid` → `invalid=fail`, so a form mistake is visible); one `no-cors` fetch each, timed → `reach` (`host=ms` or `host=fail`; `hostOf()` uses `URL.host`, so `user:password@` is never stored), `reach_ok` (`n/m`), `skipped` without targets. Any answer counts (the status is hidden), so `reachResults()` marks plain `http://` targets as `fail` when `captive_portal` is `likely` (the login page answered, not the server).
+- Reachability: `targets` parameter (≤ 5 http(s) URLs, separated by spaces or commas, `parseTargets()`: credentials are stripped because `fetch` refuses URLs that carry them; an entry that isn't an http(s) URL becomes `invalid` → `invalid=fail`, so a form mistake is visible); one `no-cors` fetch each, timed → `reach` (`host=ms` or `host=fail`; `hostOf()` uses `URL.host`, so `user:password@` is never stored), `reach_ok` (`n/m`), `skipped` without targets; metadata `reach_errors` has `host=<error name>/<ms>` per failure (timeout vs refused at once; the field test on #45 got `fail` for a working site in Collect, cause still open). Any answer counts (the status is hidden), so `reachResults()` marks plain `http://` targets as `fail` when `captive_portal` is `likely` (the login page answered, not the server).
 
 ### Cancelling a capture
 
@@ -165,7 +165,8 @@ setAnswer(JSON.stringify({
   tls_ms, http_protocol, tls_version, captive_portal, reach, reach_ok
 }));
 // setMetaData(): ping diag + last run's speed details + trace_country,
-// webview_version, repeats, *_runs, then the answer fields (answer wins)
+// webview_version, repeats, *_runs, reach_errors, page_protocol, sim_source,
+// timing_detail (in ping diag), then the answer fields (answer wins)
 ```
 
 Keep existing answer keys and their meaning — downstream forms extract them by name. Add new keys at the end. `capture_count` is read from the previous `getMetaData()` and reset by `clearAnswer()` (which clears metadata).
@@ -203,7 +204,7 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 2. **No external dependencies.** No CDN links in runtime code. Plug-in must work offline (speed test degrades gracefully).
 3. **`clearAnswer()` must always be defined** as a global in `script.js`.
 4. **Never call `setAnswer` on initial load** when `CURRENT_ANSWER` is empty — except a completed measurement with `auto='true'` (see Automatic capture).
-5. **Platform detection via document class**, not user-agent: `document.documentElement.classList.contains('android-collect')`.
+5. **Platform detection via document class**, not user-agent: use `detectPlatform()`. SurveyCTO puts `android-collect` etc. on `<body>` (field test, #45); the test harness puts it on `<html>`, so it checks both.
 6. **Triple braces for `{{{LABEL}}}` and `{{{HINT}}}`** in `template.html` — double braces HTML-escape them.
 7. **Bump `manifest.json` → `version`** on every build that will be re-uploaded. Devices cache plug-in assets aggressively.
 8. **Never rename the zip** without updating the `custom-network-cell-info` appearance reference in downstream forms.
@@ -220,4 +221,4 @@ custom-network-cell-info(speed_test='true', timeout_ms='10000')
 - [ ] Tested in SurveyCTO field plug-in console (required before deploy)
 - [ ] Tested on real Android device running SurveyCTO Collect
 - [ ] `manifest.json` version bumped if re-uploading
-- [ ] Merged to `main`: the Release workflow publishes `v<version>` with the zip, sample form and companion APK
+- [ ] Merged to `main`: the Release workflow publishes `v<version>` with the zip, sample form and the signed companion APK (`ipa-network-info.apk`; the key stays in GRDS's Key Vault, `signing_keys/` in ipa-infrastructure, read by the `release` environment via OIDC)

@@ -114,6 +114,10 @@ details for checking test quality:
 | `ping_loaded_down_method`, `ping_loaded_up_method` | How those probes were timed (`resource` or `elapsed`, as in `ping_method`). With `elapsed`, a probe that had to open a new connection includes the connection set-up time |
 | `connection_reused` | `true` if the connection was already open, so `dns_ms`, `connect_ms` and `tls_ms` are `reused` |
 | `portal_http`, `portal_https` | Results of the plain-HTTP and HTTPS captive-portal checks: `not_needed` (the test server answered over HTTPS), `answered` or `failed` |
+| `sim_source` | Which SIM the companion app read: `data` (the SIM that carries mobile data), `default` (Android before 7.0, or app 1.0.0) or `unavailable` (SIM not read) |
+| `reach_errors` | For each `targets` entry that failed, `host=<error>/<ms>`, e.g. `AbortError/10000` (timed out) or `TypeError/300` (refused at once); `none` if all answered, `skipped` without targets |
+| `timing_detail` | Whether the browser gave detailed request timing: `full`, `no_detail` or `missing`. Explains `unavailable` set-up times and `elapsed` ping |
+| `page_protocol` | Address scheme of the page the plug-in runs in, e.g. `https:` or `file:` |
 
 `download_error` and `upload_error` are one of `network_error` (request failed,
 e.g. blocked or offline), `http_<status>`, `timed_out`, `send_failed`,
@@ -185,20 +189,33 @@ extracts every field this way and shows them in a summary note.
 
 `companion-app/` is a small Android app with no screen. When installed, the
 plug-in asks it for the SIM operator (country, operator name, MCC+MNC) through
-the `com.ipa.networkinfo.GET_SIM_INFO` intent. It needs the
-`READ_PHONE_STATE` permission, which Android asks the user to grant the first
-time. Without the app, the operator fields are `unavailable`, or the
-internet provider if `isp_lookup='true'` (`operator_source = ip`).
+the `com.ipa.networkinfo.GET_SIM_INFO` intent. On a dual-SIM phone it reads
+the SIM that carries mobile data (`sim_source = data` in the metadata). It needs
+no permission (since app 1.1.0; 1.0.0 asked for `READ_PHONE_STATE`). Without
+the app, the operator fields are `unavailable`, or the internet provider if
+`isp_lookup='true'` (`operator_source = ip`).
 
 **Upgrading from 1.4.x:** the IP lookup used to fill the operator fields by
 default. Since 1.5.0 it is opt-in, so on web, iOS and Android without the
 companion app the `sim_*` fields are `unavailable` unless the form sets
 `isp_lookup='true'`.
 
-Download `ipa-network-info-debug.apk` from the [latest release](https://github.com/PovertyAction/scto-network-plugin/releases/latest/download/ipa-network-info-debug.apk),
-or build it with `just build-companion-apk` or the `Build APK` GitHub Action.
-Only an unsigned debug APK is built at present, so install it by sideloading
-or through your device management tool.
+Download `ipa-network-info.apk` from the [latest release](https://github.com/PovertyAction/scto-network-plugin/releases/latest/download/ipa-network-info.apk)
+and install it by sideloading (Android asks to allow installing unknown apps)
+or through your device management tool. It is signed with IPA's key; the
+certificate's SHA-256 fingerprint is:
+
+```text
+SHA256_FINGERPRINT_PENDING
+```
+
+Check it with `apksigner verify --print-certs ipa-network-info.apk`.
+**Phones with the debug build from v1.6.0 or earlier:** uninstall it once
+before installing the signed app (Android refuses an update signed with a
+different key). Later versions install over each other.
+
+To build a debug APK yourself, use `just build-companion-apk` or the
+`Build APK` GitHub Action.
 
 ### Default SurveyCTO feature support
 
@@ -357,7 +374,8 @@ only need to build it if you change `source/`.
 Bump `version` in `source/manifest.json`, run `just build-plugin`, and merge
 to `main`. The Release workflow then tags `v<version>` and publishes a GitHub
 Release with the zip, the sample form and the companion app APK attached
-(built by the `Build APK` workflow), with notes generated from
+(built by the `Build APK` workflow and signed with IPA's key, which it reads
+from IPA's Azure Key Vault), with notes generated from
 the merged pull requests. A merge without a version bump publishes nothing.
 A sample-form-only change needs a version bump too, to be released.
 

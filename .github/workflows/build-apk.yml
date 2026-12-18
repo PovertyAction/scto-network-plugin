@@ -1,5 +1,12 @@
 name: Build APK
 
+# Unsigned debug APK on pushes and manual runs. The Release workflow calls
+# this with `signed: true` for the APK it publishes: a release build signed
+# with IPA's key. The key stays in GRDS's Key Vault (Pulumi stack
+# povertyaction/ipa-app-signing/prod in PovertyAction/ipa-infrastructure);
+# the job signs in to Azure with OIDC as the `release` environment, which
+# only main can use, so branch and pull-request builds can't read it.
+
 on:
   push:
     paths:
@@ -7,10 +14,15 @@ on:
     branches:
       - main
   workflow_dispatch:
-  workflow_call:   # release.yml attaches the APK to each release
+  workflow_call:
+    inputs:
+      signed:
+        type: boolean
+        default: false
 
 jobs:
-  build:
+  debug:
+    if: ${{ !inputs.signed }}
     runs-on: ubuntu-latest
 
     steps:
@@ -37,4 +49,73 @@ jobs:
         with:
           name: ipa-network-info-debug
           path: companion-app/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 90
+
+  signed:
+    if: ${{ inputs.signed }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write   # OIDC sign-in to Azure
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.2'
+
+      # Variables (not secrets) set by `just signing-github` in ipa-infrastructure
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build signed release APK
+        working-directory: companion-app
+        env:
+          VAULT: ${{ vars.KEY_VAULT_NAME }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          ANDROID_KEY_ALIAS: ipa-network-info
+        run: |
+          az keyvault secret download --vault-name "$VAULT" --name ipa-network-info-keystore \
+            --file "$ANDROID_KEYSTORE_PATH" --encoding base64
+          ANDROID_KEYSTORE_PASSWORD=$(az keyvault secret show --vault-name "$VAULT" \
+            --name ipa-network-info-keystore-password --query value -o tsv)
+          echo "::add-mask::$ANDROID_KEYSTORE_PASSWORD"
+          export ANDROID_KEYSTORE_PASSWORD
+          gradle assembleRelease --no-daemon
+
+      # Fails if the APK isn't signed, or if its certificate isn't the one
+      # whose SHA-256 fingerprint the README publishes (so a placeholder or
+      # stale fingerprint can't be released)
+      - name: Verify signature
+        run: |
+          rm -f "$RUNNER_TEMP/release.jks"
+          apk=companion-app/app/build/outputs/apk/release/app-release.apk
+          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$bt/apksigner" verify --print-certs "$apk" | tee certs.txt >> "$GITHUB_STEP_SUMMARY"
+          signed=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' certs.txt)
+          # keytool format in the README: AA:BB:...; apksigner prints aabb...
+          readme=$(grep -oE '^([0-9A-F]{2}:){31}[0-9A-F]{2}$' README.md | tr -d ':' | tr 'A-F' 'a-f')
+          if [ -z "$signed" ] || [ "$signed" != "$readme" ]; then
+            echo "::error::APK certificate SHA-256 ($signed) doesn't match the README fingerprint (${readme:-none})"
+            exit 1
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: ipa-network-info
+          path: companion-app/app/build/outputs/apk/release/app-release.apk
           retention-days: 90
